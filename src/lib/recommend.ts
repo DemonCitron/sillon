@@ -28,19 +28,33 @@ export interface Recommendation {
   features?: AudioFeatures;
 }
 
-export interface RecoOptions {
-  seeds: Seed[];
+/** Artiste candidat ; son id Deezer est cherché à la demande s'il n'est pas connu (ex. venu de Last.fm). */
+export interface Candidate {
+  name: string;
+  dzId?: number;
+  score: number;
+  because: string[];
+}
+
+interface CommonOptions {
   /** Noms d'artistes normalisés déjà connus. */
   knownArtists: Set<string>;
+  unknownArtistsOnly: boolean;
+  onProgress?: (label: string, done: number, total: number) => void;
+  signal?: AbortSignal;
+}
+
+export interface TrackOptions extends CommonOptions {
   /** Clés nameKey(artiste, titre) et songKey(titre, artiste) des titres déjà connus. */
   knownTracks: Set<string>;
   /** Titres Spotify déjà connus (ids). */
   knownIds: Set<string>;
-  unknownArtistsOnly: boolean;
   size: number;
   perArtist: number;
-  onProgress?: (label: string, done: number, total: number) => void;
-  signal?: AbortSignal;
+}
+
+export interface RecoOptions extends TrackOptions {
+  seeds: Seed[];
 }
 
 /**
@@ -99,14 +113,14 @@ export async function resolveOnSpotify(title: string, artist: string, signal?: A
   return results.find((t) => t.id && t.artists.some((a) => normalizeName(a.name) === target)) ?? null;
 }
 
-export async function recommend(opts: RecoOptions): Promise<Recommendation[]> {
+/** Artistes similaires aux graines (Deezer), pondérés par leur rang et le poids de la graine. */
+export async function relatedCandidates(seeds: Seed[], opts: CommonOptions): Promise<Candidate[]> {
   const { signal } = opts;
-  const seedNames = new Set(opts.seeds.map((s) => normalizeName(s.name)));
-  const candidates = new Map<string, { artist: dz.DzArtist; score: number; because: string[] }>();
-
+  const seedNames = new Set(seeds.map((s) => normalizeName(s.name)));
+  const candidates = new Map<string, Candidate>();
   let done = 0;
   await throttledEach(
-    opts.seeds,
+    seeds,
     async (seed) => {
       try {
         const artist = await dz.findArtist(seed.name, signal);
@@ -116,7 +130,7 @@ export async function recommend(opts: RecoOptions): Promise<Recommendation[]> {
           const key = normalizeName(r.name);
           if (seedNames.has(key)) return;
           if (opts.unknownArtistsOnly && opts.knownArtists.has(key)) return;
-          const c = candidates.get(key) ?? { artist: r, score: 0, because: [] };
+          const c = candidates.get(key) ?? { name: r.name, dzId: r.id, score: 0, because: [] };
           // Un artiste déjà connu reste proposable (titres inconnus), mais passe après les découvertes.
           c.score += seed.weight * (1 - rank / 30) * (opts.knownArtists.has(key) ? 0.5 : 1);
           if (!c.because.includes(seed.name)) c.because.push(seed.name);
@@ -125,22 +139,29 @@ export async function recommend(opts: RecoOptions): Promise<Recommendation[]> {
       } catch (e) {
         if (isAbort(e)) throw e;
       } finally {
-        opts.onProgress?.('Artistes similaires (Deezer)', ++done, opts.seeds.length);
+        opts.onProgress?.('Artistes similaires (Deezer)', ++done, seeds.length);
       }
     },
     { concurrency: 2, minIntervalMs: 0, signal },
   );
+  return [...candidates.values()];
+}
 
-  const ranked = [...candidates.values()].sort((a, b) => b.score - a.score);
+/** Titres phares des meilleurs candidats (Deezer), inconnus de l'utilisateur, résolus sur Spotify. */
+export async function tracksFromCandidates(candidates: Candidate[], opts: TrackOptions): Promise<Recommendation[]> {
+  const { signal } = opts;
+  const ranked = [...candidates].sort((a, b) => b.score - a.score);
   const wanted = Math.ceil((opts.size / opts.perArtist) * 1.6);
-  const picks: { t: dz.DzTrack; c: (typeof ranked)[number] }[] = [];
-  done = 0;
+  const picks: { t: dz.DzTrack; c: Candidate }[] = [];
+  let done = 0;
   const pool = ranked.slice(0, wanted);
   await throttledEach(
     pool,
     async (c) => {
       try {
-        const top = await dz.artistTop(c.artist.id, 10, signal);
+        const dzId = c.dzId ?? (await dz.findArtist(c.name, signal))?.id;
+        if (!dzId) return;
+        const top = await dz.artistTop(dzId, 10, signal);
         let taken = 0;
         for (const t of top) {
           if (taken >= opts.perArtist) break;
@@ -203,6 +224,10 @@ export async function recommend(opts: RecoOptions): Promise<Recommendation[]> {
       return true;
     })
     .slice(0, opts.size);
+}
+
+export async function recommend(opts: RecoOptions): Promise<Recommendation[]> {
+  return tracksFromCandidates(await relatedCandidates(opts.seeds, opts), opts);
 }
 
 /** Titres phares d'un artiste, résolus sur Spotify (pour « creuser » un artiste). */

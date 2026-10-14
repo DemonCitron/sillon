@@ -458,7 +458,7 @@ function AddRow({ title, subtitle, image, already, onAdd }: { title: string; sub
   );
 }
 
-/** Rappel du fonctionnement des retouches sur une playlist vivante. */
+/** Rappel du fonctionnement des retouches sur une playlist Sillon (recette ou découvertes). */
 function LivingInfo({ id }: { id: string }) {
   const store = useStore();
   const s = store.saved.find((x) => x.spotifyId === id)!;
@@ -466,8 +466,9 @@ function LivingInfo({ id }: { id: string }) {
   const excluded = s.rule.excluded?.length ?? 0;
   return (
     <p className="living-info small">
-      <strong>Playlist vivante.</strong> Les titres que tu ajoutes seront <em>épinglés</em> (toujours gardés), ceux que tu retires seront{' '}
-      <em>exclus</em> (jamais remis) lors des prochaines actualisations. L’ordre, lui, est recalculé à chaque actualisation.
+      <strong>{s.discovery ? 'Playlist de découvertes.' : 'Playlist Sillon.'}</strong> Les titres que tu ajoutes seront <em>épinglés</em> (toujours
+      gardés), ceux que tu retires seront <em>exclus</em> (jamais remis) lors des prochaines actualisations. L’ordre, lui, est recalculé à chaque
+      actualisation.
       {(pinned > 0 || excluded > 0) && (
         <>
           {' '}

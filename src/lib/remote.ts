@@ -12,6 +12,8 @@ export interface ServerConfig {
   timezone: string;
   lastfm: boolean;
   baseUrl: string;
+  /** Contact de l'administrateur, affiché à un compte pas encore autorisé. */
+  adminContact?: string;
   user: { id: string; name: string; image: string | null; needsReauth: boolean } | null;
 }
 

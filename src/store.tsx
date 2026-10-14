@@ -5,13 +5,15 @@ import { localPersistence, serverPersistence } from './lib/persistence';
 import * as remote from './lib/remote';
 import { SCOPES } from './lib/scopes';
 import { dedupeSongs, dedupeUris, SongSet, trackRef } from './lib/dedupe';
+import { newDiscoveryRecipe, refreshDiscovery, describeRefresh, type DiscoveryQuery } from './lib/discovery';
 import { applyManualEdits } from './lib/editor';
 import { fetchArtistTags, fetchAudioFeatures } from './lib/enrich';
-import { livingRefresh } from './lib/generator';
+import { defaultRule, livingRefresh } from './lib/generator';
 import { emptyHistory, mergePlays, playsFromApi, readExportFiles, type HistoryStore, type RawPlay } from './lib/history';
 import { mostPlayedIds } from './lib/historyStats';
 import { HttpError, isAbort } from './lib/http';
 import { artistsByImportance, buildIndex, type EnrichedTrack, type LibraryIndex } from './lib/indexer';
+import type { Recommendation } from './lib/recommend';
 import type { TasteCard } from './lib/social';
 import * as sp from './lib/spotify';
 import { syncLibrary } from './lib/sync';
@@ -51,8 +53,18 @@ interface Store {
   createPlaylist: (p: { name: string; description: string; isPublic: boolean; tracks: EnrichedTrack[]; rule: Rule; pool?: string[] }) => Promise<SavedPlaylist>;
   /** Crée une playlist sans doublons (sauf `exact`, ex. restauration) ; renvoie son id et le nombre de titres envoyés. */
   createSimplePlaylist: (name: string, description: string, uris: string[], opts?: { exact?: boolean }) => Promise<{ id: string; count: number }>;
+  /** Réécrit une playlist Sillon selon une recette modifiée dans le Créateur (même lien Spotify). */
+  updateLivingPlaylist: (id: string, p: { name: string; description: string; isPublic: boolean; tracks: EnrichedTrack[]; rule: Rule; pool?: string[] }) => Promise<SavedPlaylist>;
+  /** Actualise : nouveau tirage pour une recette ; pour des découvertes, remplace les titres gardés et complète. */
   refreshSaved: (s: SavedPlaylist) => Promise<void>;
+  /** Découvertes : nouvelle sélection complète (épinglés gardés). */
+  renewSaved: (s: SavedPlaylist) => Promise<void>;
+  createDiscoveryPlaylist: (p: { name: string; query: DiscoveryQuery; size: number; recos: Recommendation[]; isPublic: boolean; schedule?: Schedule | null }) => Promise<SavedPlaylist>;
+  /** Modifie la recette d'une playlist de découvertes ; renouvelle si ce qu'on cherche a changé. */
+  updateDiscovery: (id: string, p: { name: string; query: DiscoveryQuery; size: number }) => Promise<void>;
   forgetSaved: (id: string) => void;
+  /** Supprime une playlist de Spotify (et de Sillon), après une sauvegarde de son contenu. */
+  deletePlaylist: (id: string) => Promise<void>;
   updateSavedRule: (id: string, rule: Rule) => void;
   likeTracks: (trackIds: string[]) => Promise<void>;
   followArtists: (artistIds: string[]) => Promise<void>;
@@ -149,6 +161,8 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
   // Références à jour pour les actions asynchrones enchaînées (évite les closures périmées).
   const libRef = useRef<Library | null>(null);
   const historyRef = useRef<HistoryStore | null>(null);
+  const savedRef = useRef<SavedPlaylist[]>([]);
+  savedRef.current = saved;
 
   const setLibrary = (lib: Library | null) => {
     libRef.current = lib;
@@ -428,6 +442,54 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
     return entry;
   };
 
+  /** Sauvegarde le contenu d'une playlist, lu sur Spotify s'il n'est pas synchronisé (playlists Sillon). */
+  const backupPlaylist = async (id: string, name: string, label: string) => {
+    let trackIds = libRef.current?.playlistItems?.[id];
+    if (!trackIds) {
+      try {
+        trackIds = (await sp.getPlaylistEntries(id)).filter((e) => e.kind === 'track' && e.id).map((e) => e.id!);
+      } catch {
+        return;
+      }
+    }
+    pushBackup({ id: `b${Date.now()}`, createdAt: new Date().toISOString(), label, playlists: [{ id, name, trackIds }] });
+  };
+
+  const updateLivingPlaylist: Store['updateLivingPlaylist'] = async (id, { name, description, isPublic, tracks, rule, pool }) => {
+    const prev = saved.find((s) => s.spotifyId === id);
+    const fullName = `${settings.playlistPrefix}${name}`.slice(0, 100);
+    await backupPlaylist(id, prev?.name ?? fullName, `avant modification de « ${prev?.name ?? fullName} »`);
+    await sp.updatePlaylistDetails(id, fullName, description, isPublic);
+    await sp.setPlaylistItems(id, tracks.map((t) => t.track.uri));
+    const now = new Date().toISOString();
+    const entry: SavedPlaylist = {
+      ...(prev ?? { spotifyId: id, createdAt: now }),
+      name: fullName,
+      description,
+      rule,
+      pool,
+      updatedAt: now,
+      trackCount: tracks.length,
+      isPublic,
+    };
+    updateSaved((list) => list.map((s) => (s.spotifyId === id ? { ...s, ...entry, schedule: s.schedule } : s)));
+    setNotice(`« ${fullName} » enregistrée (${tracks.length} titres).`);
+    return entry;
+  };
+
+  const deletePlaylist = async (id: string) => {
+    const name = saved.find((s) => s.spotifyId === id)?.name ?? libRef.current?.playlists.find((p) => p.id === id)?.name ?? 'Playlist';
+    await backupPlaylist(id, name, `avant suppression de « ${name} »`);
+    await sp.deletePlaylist(id);
+    updateSaved((prev) => prev.filter((s) => s.spotifyId !== id));
+    patchLibrary((l) => {
+      l.playlists = l.playlists.filter((p) => p.id !== id);
+      for (const tid of l.playlistItems?.[id] ?? []) if (l.tracks[tid]) l.tracks[tid].playlists = l.tracks[tid].playlists.filter((p) => p !== id);
+      if (l.playlistItems) delete l.playlistItems[id];
+    });
+    setNotice(`« ${name} » supprimée (récupérable depuis Ranger › Sauvegardes).`);
+  };
+
   /** Référence d'un titre connu de la bibliothèque, pour reconnaître ses autres versions. */
   const refOfUri = (uri: string) => {
     const t = libRef.current?.tracks[uri.replace('spotify:track:', '')];
@@ -441,8 +503,32 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
     return { id: created.id, count: list.length };
   };
 
+  const discoveryCtx = () => ({
+    library: libRef.current!,
+    history: historyRef.current,
+    index: index!,
+    lastfmKey: settings.lastfmKey || undefined,
+    managed: new Set(savedRef.current.map((x) => x.spotifyId)),
+  });
+
+  /** Découvertes, navigateur : met à jour la playlist et mémorise la recette. */
+  const updateDiscoveryLocal = async (s: SavedPlaylist, mode: 'auto' | 'refresh' | 'renew', liked?: Set<string>) => {
+    const r = await refreshDiscovery(s, { ...discoveryCtx(), liked }, mode);
+    if (r) {
+      updateSaved((prev) =>
+        prev.map((x) => (x.spotifyId === s.spotifyId ? { ...x, discovery: r.discovery, trackCount: r.trackCount, updatedAt: r.updatedAt } : x)),
+      );
+    }
+    return r;
+  };
+
   const refreshSaved = async (s: SavedPlaylist) => {
-    if (!index) return;
+    if (!index || !libRef.current) return;
+    if (s.discovery) {
+      if (persist.server) return runServerJob('discoveryCheck', s.spotifyId);
+      setNotice(`« ${s.name} » : ${describeRefresh(await updateDiscoveryLocal(s, 'refresh'))}.`);
+      return;
+    }
     const { rule, uris } = livingRefresh(index, s);
     await sp.setPlaylistItems(s.spotifyId, uris);
     updateSaved((prev) =>
@@ -451,6 +537,105 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
     setNotice(`« ${s.name} » actualisée (${uris.length} titres).`);
   };
 
+  const renewSaved = async (s: SavedPlaylist) => {
+    if (!s.discovery) return refreshSaved(s);
+    if (persist.server) return runServerJob('living', s.spotifyId);
+    if (!index || !libRef.current) return;
+    setNotice(`« ${s.name} » renouvelée : ${describeRefresh(await updateDiscoveryLocal(s, 'renew'))}.`);
+  };
+
+  const createDiscoveryPlaylist: Store['createDiscoveryPlaylist'] = async ({ name, query, size, recos, isPublic, schedule }) => {
+    const fullName = `${settings.playlistPrefix}${name}`.slice(0, 100);
+    const description = `Découvertes Sillon, renouvelées : un titre liké ou rangé dans une playlist est remplacé par une nouvelle découverte.`;
+    const created = await sp.createPlaylist(fullName, description, isPublic);
+    await sp.setPlaylistItems(created.id, recos.map((r) => r.spotify.uri));
+    const now = new Date().toISOString();
+    const entry: SavedPlaylist = {
+      spotifyId: created.id,
+      name: fullName,
+      description,
+      rule: { ...defaultRule(), pinned: [], excluded: [] },
+      createdAt: now,
+      updatedAt: now,
+      trackCount: recos.length,
+      isPublic,
+      schedule: schedule ?? null,
+      discovery: newDiscoveryRecipe(query, size, recos),
+    };
+    updateSaved((prev) => [entry, ...prev]);
+    setNotice(`Playlist « ${fullName} » créée (${recos.length} titres) : tu la retrouves dans Mes playlists.`);
+    return entry;
+  };
+
+  const updateDiscovery: Store['updateDiscovery'] = async (id, { name, query, size }) => {
+    const s = savedRef.current.find((x) => x.spotifyId === id);
+    if (!s?.discovery) return;
+    const fullName = `${settings.playlistPrefix}${name}`.slice(0, 100);
+    if (fullName !== s.name) await sp.updatePlaylistDetails(id, fullName, s.description);
+    const d = s.discovery;
+    const changed =
+      query.source !== d.source ||
+      query.unknownArtistsOnly !== d.unknownArtistsOnly ||
+      (query.genres ?? []).join() !== (d.genres ?? []).join() ||
+      (query.artists ?? []).join() !== (d.artists ?? []).join() ||
+      query.playlistId !== d.playlistId;
+    const apply = (list: SavedPlaylist[]) => list.map((x) => (x.spotifyId === id && x.discovery ? { ...x, name: fullName, discovery: { ...x.discovery, ...query, size } } : x));
+    const nextList = apply(savedRef.current);
+    const next = nextList.find((x) => x.spotifyId === id)!;
+    savedRef.current = nextList;
+    setSaved(nextList);
+    // Enregistrée avant de lancer la tâche serveur, qui relit la recette.
+    const r0 = await persist.save('saved', nextList, (fresh) => apply(fresh ?? []));
+    if (r0.replaced !== undefined) setters.saved(r0.replaced as never);
+    if (persist.server) {
+      if (changed || size !== d.size) await runServerJob(changed ? 'living' : 'discoveryCheck', id);
+      setNotice(`« ${fullName} » enregistrée${changed ? ' : renouvellement en cours sur le serveur' : ''}.`);
+      return;
+    }
+    if (!index || !libRef.current) return;
+    const r = changed || size !== d.size ? await updateDiscoveryLocal(next, changed ? 'renew' : 'refresh') : null;
+    setNotice(`« ${fullName} » enregistrée${r ? ` : ${describeRefresh(r)}` : ''}.`);
+  };
+
+  /** Après un like dans Sillon : les découvertes concernées sont mises à jour tout de suite. */
+  const purgeDiscoveriesFor = (trackIds: string[]) => {
+    const ids = new Set(trackIds);
+    const hit = savedRef.current.filter((s) => s.discovery?.current.some((c) => ids.has(c.id)));
+    if (!hit.length) return;
+    if (persist.server) {
+      void runServerJob('discoveryCheck').catch(() => undefined);
+      return;
+    }
+    void (async () => {
+      for (const s of hit) await updateDiscoveryLocal(s, 'auto', ids).catch((e) => setError(message(e)));
+    })();
+  };
+
+  // Découvertes, navigateur : à l'ouverture, on remplace ce qui a été liké ou rangé depuis.
+  const discoveriesChecked = useRef(false);
+  useEffect(() => {
+    if (persist.server || !ready || !index || discoveriesChecked.current) return;
+    discoveriesChecked.current = true;
+    const list = saved.filter((s) => s.discovery);
+    if (!list.length) return;
+    (async () => {
+      let changed = 0;
+      for (const s of list) {
+        try {
+          // Likés depuis l'app Spotify : vérifiés directement (la bibliothèque n'est pas forcément resynchronisée).
+          const ids = s.discovery!.current.map((c) => c.id);
+          const flags = await sp.libraryContains(ids.map((id) => `spotify:track:${id}`)).catch(() => [] as boolean[]);
+          const liked = new Set(ids.filter((_, i) => flags[i]));
+          if (await updateDiscoveryLocal(s, 'auto', liked)) changed++;
+        } catch (e) {
+          setError(message(e));
+          return;
+        }
+      }
+      if (changed) setNotice(`${changed} playlist(s) de découvertes mise(s) à jour (titres likés ou rangés remplacés).`);
+    })();
+  }, [ready, index]);
+
   // Actualisation automatique des playlists vivantes à l'ouverture.
   const autoRefreshed = useRef(false);
   useEffect(() => {
@@ -458,7 +643,7 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
     if (persist.server || !ready || !index || autoRefreshed.current || !settings.autoRefreshDays) return;
     autoRefreshed.current = true;
     const limit = Date.now() - settings.autoRefreshDays * 86_400_000;
-    const stale = saved.filter((s) => Date.parse(s.updatedAt) < limit);
+    const stale = saved.filter((s) => !s.discovery && Date.parse(s.updatedAt) < limit);
     (async () => {
       for (const s of stale) {
         try {
@@ -500,6 +685,7 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
     await sp.saveToLibrary(trackIds.map((id) => `spotify:track:${id}`));
     const now = new Date().toISOString();
     patchLibrary((lib) => trackIds.forEach((id) => lib.tracks[id] && (lib.tracks[id].likedAt ??= now)));
+    purgeDiscoveriesFor(trackIds);
   };
 
   const followArtists = async (artistIds: string[]) => {
@@ -573,14 +759,19 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
       await rewritePlaylist(playlistId, p.trackIds, `« ${p.name} » restaurée`);
       return;
     }
-    // Playlist hors synchro (ex. playlist vivante) : on tente de la réécrire, sinon on la recrée.
+    const recreate = async () => {
+      await createSimplePlaylist(`${p.name} (restaurée)`, `Restaurée par Sillon depuis la sauvegarde du ${new Date(b!.createdAt).toLocaleString('fr-FR')}`, p.trackIds.map((t) => `spotify:track:${t}`), { exact: true });
+      setNotice(`« ${p.name} » recréée (${p.trackIds.length} titres). Resynchronise pour la voir.`);
+    };
+    // Ni synchronisée ni gérée par Sillon : supprimée entre-temps. La réécrire la laisserait invisible.
+    if (!saved.some((s) => s.spotifyId === playlistId)) return recreate();
+    // Playlist Sillon (hors synchro) : on tente de la réécrire, sinon on la recrée.
     try {
       await sp.setPlaylistItems(playlistId, p.trackIds.map((t) => `spotify:track:${t}`));
       setNotice(`« ${p.name} » restaurée.`);
     } catch (e) {
       if (!(e instanceof HttpError) || (e.status !== 404 && e.status !== 403)) throw e;
-      await createSimplePlaylist(`${p.name} (restaurée)`, `Restaurée par Sillon depuis la sauvegarde du ${new Date(b!.createdAt).toLocaleString('fr-FR')}`, p.trackIds.map((t) => `spotify:track:${t}`), { exact: true });
-      setNotice(`« ${p.name} » recréée (${p.trackIds.length} titres). Resynchronise pour la voir.`);
+      await recreate();
     }
   };
 
@@ -747,8 +938,13 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
     cancel,
     createPlaylist,
     createSimplePlaylist,
+    updateLivingPlaylist,
     refreshSaved,
+    renewSaved,
+    createDiscoveryPlaylist,
+    updateDiscovery,
     forgetSaved,
+    deletePlaylist,
     updateSavedRule,
     likeTracks,
     followArtists,

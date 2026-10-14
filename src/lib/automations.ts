@@ -24,6 +24,7 @@ export interface Automations {
   librarySync: { enabled: boolean; schedule: Schedule; enrich: boolean };
   /** Active le planning individuel des playlists vivantes. */
   livingRefresh: boolean;
+  /** Ancienne automatisation, migrée en playlist de découvertes (voir migrateWeeklyDiscoveries). */
   discoveries: AutoPlaylist & { size: number; seed: 'recent' | 'alltime'; unknownOnly: boolean };
   radar: AutoPlaylist & { days: number; albumTracks: 'all' | 'first3' };
   timeMachine: AutoPlaylist;
@@ -103,6 +104,7 @@ export type JobKind =
   | 'sync'
   | 'enrich'
   | 'living'
+  | 'discoveryCheck'
   | 'discoveries'
   | 'radar'
   | 'timeMachine'
@@ -110,12 +112,16 @@ export type JobKind =
   | 'backup'
   | 'import';
 
+/** Tâches exécutables (l'import passe par sa propre route, l'ancienne « Découvertes de la semaine » est migrée). */
+export type RunnableJob = Exclude<JobKind, 'import' | 'discoveries'>;
+
 export const JOB_LABELS: Record<JobKind, string> = {
   record: 'Relève des écoutes',
   sync: 'Synchro de la bibliothèque',
   enrich: 'Enrichissement genres & moods',
-  living: 'Actualisation d’une playlist vivante',
-  discoveries: 'Découvertes de la semaine',
+  living: 'Actualisation d’une playlist',
+  discoveryCheck: 'Découvertes : remplacement des titres gardés',
+  discoveries: 'Découvertes de la semaine (ancienne version)',
   radar: 'Radar de sorties',
   timeMachine: 'Il y a un an',
   monthlyTop: 'Top du mois',

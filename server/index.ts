@@ -7,7 +7,7 @@ import { serve } from '@hono/node-server';
 import { Hono, type Context } from 'hono';
 import { compress } from 'hono/compress';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import type { JobKind } from '../src/lib/automations';
+import type { JobKind, RunnableJob } from '../src/lib/automations';
 import type { HistoryStore, RawPlay } from '../src/lib/history';
 import { buildIndex } from '../src/lib/indexer';
 import { buildTasteCard, type TasteCard } from '../src/lib/social';
@@ -84,6 +84,7 @@ api.get('/config', (c) => {
     timezone: config.timezone,
     lastfm: !!config.lastfmKey,
     baseUrl: config.baseUrl,
+    adminContact: config.adminContact || undefined,
     user: u ? { id: u.id, name: u.name, image: u.image, needsReauth: !!u.needs_reauth } : null,
   });
 });
@@ -156,13 +157,13 @@ api.get('/jobs', (c) => {
   return c.json({ runs: listRuns(userId), running: runningRuns(userId), next: nextRuns(userId) });
 });
 
-const RUNNABLE = new Set<JobKind>(['record', 'sync', 'enrich', 'living', 'discoveries', 'radar', 'timeMachine', 'monthlyTop', 'backup']);
+const RUNNABLE = new Set<JobKind>(['record', 'sync', 'enrich', 'living', 'discoveryCheck', 'radar', 'timeMachine', 'monthlyTop', 'backup']);
 api.post('/jobs/:kind/run', async (c) => {
   const kind = c.req.param('kind') as JobKind;
   if (!RUNNABLE.has(kind)) return c.json({ error: 'Tâche inconnue' }, 404);
   const { target } = await c.req.json<{ target?: string }>().catch(() => ({ target: undefined }));
   // Lancée en arrière-plan : l'interface suit la progression via /api/jobs.
-  void runJob(c.get('userId'), kind as Exclude<JobKind, 'import'>, 'manual', target);
+  void runJob(c.get('userId'), kind as RunnableJob, 'manual', target);
   return c.json({ ok: true });
 });
 

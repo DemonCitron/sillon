@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { FAMILY_BY_ID } from '../lib/genres';
 import { defaultRule, formatMinutes } from '../lib/generator';
 import { MOODS } from '../lib/moods';
-import type { Rule, SortMode, Source } from '../lib/types';
+import type { Rule, SavedPlaylist, SortMode, Source } from '../lib/types';
 import { useStore } from '../store';
 import PlaylistPreview from './PlaylistPreview';
 import { ChipSelect, RangeField, SortOptions, type Option } from './ui';
@@ -61,10 +61,14 @@ function countOptions(counts: Map<string, number>, label: (k: string) => string)
   return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([value, count]) => ({ value, label: label(value), count }));
 }
 
-export default function Builder({ initialRule }: { initialRule: Rule | null }) {
+/** `editing` : playlist Sillon dont on modifie la recette (enregistrée sur la même playlist Spotify). */
+export default function Builder({ initialRule, editing, onCancelEdit }: { initialRule: Rule | null; editing?: SavedPlaylist; onCancelEdit?: () => void }) {
   const store = useStore();
   const index = store.index!;
-  const [rule, setRule] = useState<Rule>(initialRule ?? defaultRule());
+  const startRule = editing?.rule ?? initialRule ?? defaultRule();
+  const [rule, setRule] = useState<Rule>(startRule);
+  const prefix = store.settings.playlistPrefix;
+  const editingName = editing && (prefix && editing.name.startsWith(prefix) ? editing.name.slice(prefix.length) : editing.name);
   const [presetName, setPresetName] = useState<string | undefined>();
   const set = (patch: Partial<Rule>) => {
     setRule((r) => ({ ...r, ...patch }));
@@ -97,17 +101,28 @@ export default function Builder({ initialRule }: { initialRule: Rule | null }) {
   return (
     <div className="builder">
       <aside className="rules">
-        <div className="presets">
-          {[...PRESETS, ...(index.hasHistory ? HISTORY_PRESETS : [])].map((p) => (
-            <button key={p.label} className="chip" onClick={() => {
-                setRule({ ...defaultRule(), ...p.rule });
-                setPresetName(p.label.replace(/^\p{Extended_Pictographic}\uFE0F?\s*/u, ''));
-              }}
-            >
-              {p.label}
+        {editing ? (
+          <div className="edit-banner">
+            <span>
+              Modification de <strong>{editing.name}</strong>
+            </span>
+            <button className="ghost small" onClick={onCancelEdit}>
+              Fermer
             </button>
-          ))}
-        </div>
+          </div>
+        ) : (
+          <div className="presets">
+            {[...PRESETS, ...(index.hasHistory ? HISTORY_PRESETS : [])].map((p) => (
+              <button key={p.label} className="chip" onClick={() => {
+                  setRule({ ...defaultRule(), ...p.rule });
+                  setPresetName(p.label.replace(/^\p{Extended_Pictographic}\uFE0F?\s*/u, ''));
+                }}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        )}
 
         <Section title="Mise en forme">
           <label className="field">
@@ -229,7 +244,7 @@ export default function Builder({ initialRule }: { initialRule: Rule | null }) {
 
         <Section title="Historique d’écoute">
           {!index.hasHistory ? (
-            <p className="muted small">Importe ton historique (onglet Écoutes) pour filtrer selon ce que tu écoutes vraiment : titres les plus écoutés, pas écoutés depuis longtemps, souvent skippés…</p>
+            <p className="muted small">Importe ton historique (Stats › Écoutes) pour filtrer selon ce que tu écoutes vraiment : titres les plus écoutés, pas écoutés depuis longtemps, souvent skippés…</p>
           ) : (
             <>
               <label className="field">
@@ -306,15 +321,21 @@ export default function Builder({ initialRule }: { initialRule: Rule | null }) {
         <button
           className="ghost wide"
           onClick={() => {
-            setRule(defaultRule());
+            setRule(editing ? startRule : defaultRule());
             setPresetName(undefined);
           }}
         >
-          Réinitialiser les critères
+          {editing ? 'Revenir à la recette enregistrée' : 'Réinitialiser les critères'}
         </button>
       </aside>
 
-      <PlaylistPreview rule={rule} defaultName={presetName} onReroll={() => set({ seed: Math.floor(Math.random() * 1e9) })} />
+      <PlaylistPreview
+        rule={rule}
+        pool={editing?.pool}
+        editing={editing}
+        defaultName={editingName ?? presetName}
+        onReroll={() => set({ seed: Math.floor(Math.random() * 1e9) })}
+      />
     </div>
   );
 }

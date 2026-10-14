@@ -18,12 +18,31 @@ function ServerWelcome({ error, server }: { error: string | null; server: Server
         </div>
         <p className="lead">Ton compagnon Spotify auto-hébergé : analyse, playlists automatiques, historique d’écoute continu.</p>
         {error && <p className="error-text">{error}</p>}
+        {error?.includes('pas encore autorisé') && (
+          <div className="panel access-help">
+            <p>
+              <strong>Pas de compte développeur à créer :</strong> l’administrateur de ce serveur doit seulement ajouter l’adresse e-mail de ton
+              compte Spotify (celle avec laquelle tu te connectes à Spotify) à son app. Ensuite, reconnecte-toi.
+            </p>
+            {server.adminContact && <p>Contact : {server.adminContact}</p>}
+            <details>
+              <summary className="small">Pour l’administrateur</summary>
+              <p className="small">
+                Sur le{' '}
+                <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noreferrer">
+                  dashboard Spotify
+                </a>
+                , ouvre l’app de ce serveur › Settings › User Management, puis ajoute le nom et l’e-mail du compte (5 comptes au plus, toi compris).
+              </p>
+            </details>
+          </div>
+        )}
         <button className="primary wide" onClick={serverLogin}>
-          Se connecter avec Spotify
+          {error ? 'Réessayer' : 'Se connecter avec Spotify'}
         </button>
         <p className="fine">
           Serveur {server.version} · {new URL(server.baseUrl).host}. Ton compte doit être ajouté dans « User Management » de l’app Spotify
-          utilisée par ce serveur.
+          utilisée par ce serveur{server.adminContact ? ` (contact : ${server.adminContact})` : ''}.
         </p>
       </div>
     </div>

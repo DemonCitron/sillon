@@ -1,18 +1,28 @@
 import { useMemo, useRef, useState } from 'react';
-import { fetchAudioFeatures, normalizeName } from '../lib/enrich';
+import { normalizeName } from '../lib/enrich';
 import { computeHistoryStats } from '../lib/historyStats';
 import { isAbort } from '../lib/http';
 import { radarArtists, radarTracks, releaseRadar, type Release } from '../lib/radar';
-import { artistEssentials, featureCentroid, knownSets, rankBySound, recommend, seedsFor, type Recommendation, type Seed } from '../lib/recommend';
+import { describeDiscovery, discoveryName, findDiscoveries, GENRE_IDEAS, type DiscoveryQuery } from '../lib/discovery';
+import { artistEssentials, knownSets, type Recommendation } from '../lib/recommend';
 import * as sp from '../lib/spotify';
-import type { AudioFeatures, FeatureStore } from '../lib/types';
+import type { DiscoverySource, SavedPlaylist } from '../lib/types';
 import { useStore } from '../store';
 import { AsyncButton, ChipSelect, PlaylistPicker, PreviewButton, SubTabs, TrackRow, useSelection } from './ui';
 
 type View = 'reco' | 'radar' | 'dig';
 
-export default function Discover() {
+export default function Discover({ editingId, onCloseEdit }: { editingId: string | null; onCloseEdit: () => void }) {
+  const store = useStore();
   const [view, setView] = useState<View>('reco');
+  const editing = store.saved.find((s) => s.spotifyId === editingId && s.discovery);
+  if (editing) {
+    return (
+      <div className="discover">
+        <Recommendations key={editing.spotifyId} editing={editing} onCloseEdit={onCloseEdit} />
+      </div>
+    );
+  }
   return (
     <div className="discover">
       <SubTabs
@@ -24,7 +34,7 @@ export default function Discover() {
         value={view}
         onChange={setView}
       />
-      {view === 'reco' && <Recommendations />}
+      {view === 'reco' && <Recommendations onCloseEdit={onCloseEdit} />}
       {view === 'radar' && <Radar />}
       {view === 'dig' && <Dig />}
     </div>
@@ -90,73 +100,64 @@ function useKnown() {
 
 // ---------- Recommandations ----------
 
-type SeedMode = 'recent' | 'alltime' | 'playlist' | 'artists';
-let lastRecos: { recos: Recommendation[]; label: string; playlistId?: string } | null = null;
+const SOURCES: { id: DiscoverySource; label: string }[] = [
+  { id: 'recent', label: 'Mes écoutes récentes' },
+  { id: 'alltime', label: 'Mes favoris de toujours' },
+  { id: 'genre', label: 'Un genre' },
+  { id: 'artists', label: 'Des artistes précis' },
+  { id: 'playlist', label: 'Prolonger une playlist' },
+];
 
-function Recommendations() {
+let lastRecos: { recos: Recommendation[]; query: DiscoveryQuery; size: number } | null = null;
+
+/** Recommandations ponctuelles, playlists de découvertes vivantes, et modification de leur recette (`editing`). */
+function Recommendations({ editing, onCloseEdit }: { editing?: SavedPlaylist; onCloseEdit: () => void }) {
   const store = useStore();
   const { library, index, history } = store;
-  const known = useKnown();
   const job = useJob();
-  const [mode, setMode] = useState<SeedMode>('recent');
-  const [playlistId, setPlaylistId] = useState('');
-  const [artistIds, setArtistIds] = useState<string[]>([]);
-  const [unknownOnly, setUnknownOnly] = useState(true);
-  const [size, setSize] = useState(30);
-  const [result, setResult] = useState(lastRecos);
+  const recipe = editing?.discovery;
+  const idOfArtist = useMemo(() => new Map(Object.values(library?.artists ?? {}).map((a) => [a.name, a.id])), [library]);
+  const [mode, setMode] = useState<DiscoverySource>(recipe?.source ?? 'recent');
+  const [playlistId, setPlaylistId] = useState(recipe?.playlistId ?? '');
+  const [artistIds, setArtistIds] = useState<string[]>(() => (recipe?.artists ?? []).map((n) => idOfArtist.get(n) ?? n));
+  const [genres, setGenres] = useState<string[]>(recipe?.genres ?? []);
+  const [unknownOnly, setUnknownOnly] = useState(recipe?.unknownArtistsOnly ?? true);
+  const [size, setSize] = useState(recipe?.size ?? 30);
+  const [result, setResult] = useState(editing ? null : lastRecos);
   const [target, setTarget] = useState('');
+  const [name, setName] = useState(editing?.name.replace(store.settings.playlistPrefix, '') ?? '');
+  const [nameTouched, setNameTouched] = useState(!!editing);
+  const [renewal, setRenewal] = useState<'weekly' | 'monthly' | 'manual'>('weekly');
   const sel = useSelection(result?.recos.map((r) => r.spotify.id) ?? []);
 
   const artistOptions = useMemo(
     () => [...(index?.artistCounts.entries() ?? [])].sort((a, b) => b[1] - a[1]).map(([id, n]) => ({ value: id, label: store.artistName(id), count: n })),
     [index, store.artistName],
   );
+  const genreCounts = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const t of index?.tracks ?? []) t.genres.forEach((g) => m.set(g, (m.get(g) ?? 0) + 1));
+    return m;
+  }, [index]);
+  const genreOptions = useMemo(() => [...genreCounts.entries()].sort((a, b) => b[1] - a[1]).map(([g, n]) => ({ value: g, label: g, count: n })), [genreCounts]);
+  // Idées de genres peu ou pas présents dans la bibliothèque.
+  const ideas = GENRE_IDEAS.filter((g) => (genreCounts.get(g.tag) ?? 0) < 10 && !genres.includes(g.tag));
 
-  const seeds = (): { seeds: Seed[]; label: string; centroid?: ReturnType<typeof featureCentroid> } => {
-    if (mode === 'recent') return { seeds: seedsFor(library!, history, 'recent'), label: 'd’après tes écoutes récentes' };
-    if (mode === 'alltime') return { seeds: seedsFor(library!, history, 'alltime'), label: 'd’après tes favoris de toujours' };
-    if (mode === 'artists') return { seeds: artistIds.slice(0, 8).map((id) => ({ name: store.artistName(id), weight: 1 })), label: `autour de ${artistIds.map(store.artistName).join(', ')}` };
-    const ids = library!.playlistItems?.[playlistId] ?? [];
-    const counts = new Map<string, number>();
-    for (const id of ids) {
-      const a = library!.tracks[id]?.artists[0];
-      if (a) counts.set(a.name, (counts.get(a.name) ?? 0) + 1);
-    }
-    const max = Math.max(...counts.values(), 1);
-    const feats = ids.map((id) => index!.byId.get(id)?.features).filter((f): f is AudioFeatures => !!f);
-    const name = library!.playlists.find((p) => p.id === playlistId)?.name ?? 'la playlist';
-    return {
-      seeds: [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([n, c]) => ({ name: n, weight: c / max })),
-      label: `pour prolonger « ${name} »`,
-      centroid: featureCentroid(feats),
-    };
+  const query: DiscoveryQuery = {
+    source: mode,
+    unknownArtistsOnly: unknownOnly,
+    ...(mode === 'genre' ? { genres } : {}),
+    ...(mode === 'artists' ? { artists: artistIds.map(store.artistName) } : {}),
+    ...(mode === 'playlist' ? { playlistId } : {}),
   };
+  const incomplete = (mode === 'playlist' && !playlistId) || (mode === 'artists' && !artistIds.length) || (mode === 'genre' && !genres.length);
+  const autoName = discoveryName(query, library);
+  const shownName = nameTouched ? name : autoName;
 
   const run = () =>
     job.start(async (signal, onProgress) => {
-      const { seeds: s, label, centroid } = seeds();
-      if (!s.length) throw new Error('Pas assez de données pour choisir des artistes de départ.');
-      let recos = await recommend({
-        seeds: s,
-        knownArtists: known.artists,
-        knownTracks: known.tracks,
-        knownIds: known.ids,
-        unknownArtistsOnly: unknownOnly,
-        size: centroid ? Math.ceil(size * 1.5) : size,
-        perArtist: 2,
-        onProgress,
-        signal,
-      });
-      if (centroid) {
-        // Pour prolonger une playlist : on garde les titres qui sonnent comme elle.
-        const store_: FeatureStore = {};
-        await fetchAudioFeatures(recos.map((r) => r.spotify.id), store_, (patch, p) => {
-          Object.assign(store_, patch);
-          onProgress('Analyse du son', p.done, p.total);
-        }, signal);
-        recos = rankBySound(recos.map((r) => ({ ...r, features: store_[r.spotify.id] ?? undefined })), centroid).slice(0, size);
-      }
-      const next = { recos, label, playlistId: mode === 'playlist' ? playlistId : undefined };
+      const recos = await findDiscoveries(query, { library: library!, history, index: index!, lastfmKey: store.settings.lastfmKey || undefined, onProgress, signal }, size);
+      const next = { recos, query, size };
       lastRecos = next;
       setResult(next);
       if (mode === 'playlist') setTarget(playlistId);
@@ -166,17 +167,41 @@ function Recommendations() {
   const chosen = result?.recos.filter((r) => sel.has(r.spotify.id)) ?? [];
   const targetList = chosen.length ? chosen : result?.recos ?? [];
 
+  const createLiving = async () => {
+    if (!result) return;
+    const schedule = !store.server || renewal === 'manual' ? null : renewal === 'weekly' ? { freq: 'weekly' as const, day: 1, hour: 7 } : { freq: 'monthly' as const, day: 1, hour: 7 };
+    await store.createDiscoveryPlaylist({
+      name: (shownName.trim() || discoveryName(result.query, library)).slice(0, 90),
+      query: result.query,
+      size: result.size,
+      recos: targetList,
+      isPublic: store.settings.publicByDefault,
+      schedule,
+    });
+  };
+
   return (
     <>
       <section className="panel reco-form">
+        {editing && (
+          <div className="edit-banner">
+            <span>
+              Modification de <strong>{editing.name}</strong>
+            </span>
+            <button className="ghost small" onClick={onCloseEdit}>
+              Fermer
+            </button>
+          </div>
+        )}
         <div className="row wrap">
           <label className="field">
             <span>Point de départ</span>
-            <select value={mode} onChange={(e) => setMode(e.target.value as SeedMode)}>
-              <option value="recent">Mes écoutes récentes</option>
-              <option value="alltime">Mes favoris de toujours</option>
-              <option value="playlist">Prolonger une playlist</option>
-              <option value="artists">Des artistes précis</option>
+            <select value={mode} onChange={(e) => setMode(e.target.value as DiscoverySource)}>
+              {SOURCES.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.label}
+                </option>
+              ))}
             </select>
           </label>
           {mode === 'playlist' && (
@@ -191,26 +216,99 @@ function Recommendations() {
           </label>
         </div>
         {mode === 'artists' && <ChipSelect options={artistOptions} selected={artistIds} onChange={setArtistIds} placeholder="Chercher un artiste de ta bibliothèque…" maxSuggestions={8} />}
+        {mode === 'genre' && (
+          <>
+            <ChipSelect options={genreOptions} selected={genres} onChange={setGenres} placeholder="Un genre : k-pop, shoegaze, afrobeats… (Entrée pour l’ajouter)" maxSuggestions={8} allowCustom />
+            {ideas.length > 0 && (
+              <div className="chips genre-ideas">
+                <span className="muted small">Pas encore chez toi :</span>
+                {ideas.map((g) => (
+                  <button key={g.tag} className="chip" onClick={() => setGenres([...genres, g.tag])}>
+                    {g.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            {!store.settings.lastfmKey && !store.server && (
+              <p className="muted small">Astuce : une clé Last.fm (Réglages) donne de bien meilleurs artistes par genre.</p>
+            )}
+          </>
+        )}
         <label className="check">
           <input type="checkbox" checked={unknownOnly} onChange={(e) => setUnknownOnly(e.target.checked)} />
           Uniquement des artistes que je n’écoute jamais
         </label>
-        <div className="row">
-          <button className="primary" onClick={run} disabled={job.running || (mode === 'playlist' && !playlistId) || (mode === 'artists' && !artistIds.length)}>
-            Trouver des titres
-          </button>
-          <span className="muted small">Artistes similaires via Deezer, puis correspondance Spotify. Tout ce que tu connais déjà (bibliothèque et historique) est écarté.</span>
-        </div>
+        {editing ? (
+          <div className="row wrap">
+            <input
+              className="name-input"
+              value={shownName}
+              onChange={(e) => {
+                setName(e.target.value);
+                setNameTouched(true);
+              }}
+              aria-label="Nom de la playlist"
+              maxLength={90}
+            />
+            <AsyncButton
+              className="primary"
+              disabled={incomplete}
+              onClick={async () => {
+                await store.updateDiscovery(editing.spotifyId, { name: shownName.trim() || autoName, query, size });
+                onCloseEdit();
+              }}
+            >
+              Enregistrer
+            </AsyncButton>
+            <span className="muted small">Si le point de départ change, la playlist est renouvelée entièrement.</span>
+          </div>
+        ) : (
+          <div className="row">
+            <button className="primary" onClick={run} disabled={job.running || incomplete}>
+              Trouver des titres
+            </button>
+            <span className="muted small">Artistes similaires via Deezer, puis correspondance Spotify. Tout ce que tu connais déjà (bibliothèque et historique) est écarté.</span>
+          </div>
+        )}
         <JobProgress job={job} />
       </section>
 
-      {result && (
+      {result && !editing && (
         <section className="panel">
           <header>
             <h3>
-              {result.recos.length} découvertes <span className="muted">{result.label}</span>
+              {result.recos.length} découvertes <span className="muted">{describeDiscovery(result.query, library)}</span>
             </h3>
           </header>
+          <div className="create-row">
+            <input
+              className="name-input"
+              value={shownName}
+              onChange={(e) => {
+                setName(e.target.value);
+                setNameTouched(true);
+              }}
+              aria-label="Nom de la playlist de découvertes"
+              maxLength={90}
+            />
+            {store.server && (
+              <label className="field narrow">
+                <span>Renouveler</span>
+                <select value={renewal} onChange={(e) => setRenewal(e.target.value as typeof renewal)}>
+                  <option value="weekly">chaque semaine</option>
+                  <option value="monthly">chaque mois</option>
+                  <option value="manual">à la main</option>
+                </select>
+              </label>
+            )}
+            <AsyncButton className="primary" onClick={createLiving} disabled={!result.recos.length}>
+              Créer la playlist de découvertes{chosen.length ? ` (${chosen.length})` : ''}
+            </AsyncButton>
+          </div>
+          <p className="muted small">
+            Elle arrive dans Mes playlists : chaque titre que tu likes ou ranges dans une playlist y est remplacé par une nouvelle découverte, et rien
+            n’est jamais reproposé.
+          </p>
           <div className="bulk">
             <label className="check">
               <input type="checkbox" checked={sel.all} onChange={sel.toggleAll} /> {chosen.length ? `${chosen.length} sélectionné(s)` : 'Tout sélectionner'}
@@ -235,16 +333,6 @@ function Recommendations() {
               }}
             >
               Ajouter
-            </AsyncButton>
-            <AsyncButton
-              className="primary small"
-              onClick={async () => {
-                const name = `Découvertes · ${new Date().toLocaleDateString('fr-FR')}`;
-                const { count } = await store.createSimplePlaylist(name, `Recommandations ${result.label} — Sillon`, targetList.map((r) => r.spotify.uri));
-                store.say(`Playlist « ${name} » créée (${count} titres).`);
-              }}
-            >
-              Créer une playlist
             </AsyncButton>
           </div>
           <ul className="rows">

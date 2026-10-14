@@ -90,7 +90,7 @@ export default function SettingsPage() {
           <h3>Serveur</h3>
           <p className="muted small">
             Sillon {store.server.version} auto-hébergé sur {new URL(store.server.baseUrl).host} · fuseau {store.server.timezone}. Tes données
-            sont sur le serveur et synchronisées entre tous tes appareils ; les tâches planifiées sont dans l’onglet Automatisations.
+            sont sur le serveur et synchronisées entre tous tes appareils ; les tâches planifiées sont dans ⚙ › Automatisations.
           </p>
           <div className="row wrap">
             <a className="button ghost" href="/api/export">
@@ -99,7 +99,7 @@ export default function SettingsPage() {
           </div>
           <label className="check">
             <input type="checkbox" checked={!!store.settings.shareOnServer} onChange={(e) => store.updateSettings({ shareOnServer: e.target.checked })} />
-            Partager ma carte de goûts avec les autres comptes de ce serveur (onglet Amis)
+            Partager ma carte de goûts avec les autres comptes de ce serveur (Stats › Amis)
           </label>
         </section>
       )}
@@ -135,7 +135,7 @@ export default function SettingsPage() {
         <p className="muted small">
           {store.history?.ts.length
             ? `${store.history.ts.length.toLocaleString('fr-FR')} écoutes, du ${new Date(store.history.ts[0]).toLocaleDateString('fr-FR')} au ${new Date(store.history.ts[store.history.ts.length - 1]).toLocaleDateString('fr-FR')}. Fichiers importés : ${store.history.importedFiles.length}.`
-            : 'Aucun historique importé (onglet Écoutes).'}
+            : 'Aucun historique importé (Stats › Écoutes).'}
         </p>
         {!!store.history?.ts.length &&
           (confirmHistory ? (

@@ -20,6 +20,8 @@ services:
       # SPOTIFY_CLIENT_SECRET: ""
       # Optionnel : clé Last.fm gratuite pour des genres plus rapides et plus riches.
       # LASTFM_API_KEY: ""
+      # Optionnel : contact affiché à un proche dont le compte n'est pas encore autorisé (e-mail, pseudo…).
+      # ADMIN_CONTACT: ""
       # Optionnel : restreindre aux ids Spotify listés (séparés par des virgules).
       # ALLOWED_SPOTIFY_IDS: ""
       # Optionnel : utilisateur propriétaire des données (défaut 1000:1000 ; Unraid : 99 / 100).

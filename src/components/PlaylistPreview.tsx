@@ -1,24 +1,26 @@
 import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { describeRule, generate } from '../lib/generator';
 import { playlistUrl } from '../lib/spotify';
-import type { Rule } from '../lib/types';
+import type { Rule, SavedPlaylist } from '../lib/types';
 import { useStore } from '../store';
 import { totalDuration, TrackList } from './ui';
 
 /**
  * Aperçu d'une playlist générée : on peut retirer des titres, relancer le tirage,
- * renommer, puis créer la playlist sur Spotify.
+ * renommer, puis créer la playlist sur Spotify (ou réécrire `editing`, la playlist Sillon en cours de modification).
  */
 export default function PlaylistPreview({
   rule: liveRule,
   pool,
   defaultName,
   onReroll,
+  editing,
 }: {
   rule: Rule;
   pool?: string[];
   defaultName?: string;
   onReroll?: () => void;
+  editing?: SavedPlaylist;
 }) {
   const store = useStore();
   const index = store.index!;
@@ -33,8 +35,9 @@ export default function PlaylistPreview({
   const effectiveRule = useMemo<Rule>(() => (removed.length ? { ...rule, excluded: [...(rule.excluded ?? []), ...removed] } : rule), [rule, removed]);
   const result = useMemo(() => generate(index, effectiveRule, poolSet), [index, effectiveRule, poolSet]);
   const [name, setName] = useState(defaultName ?? auto.name);
-  const [nameTouched, setNameTouched] = useState(false);
-  const [isPublic, setPublic] = useState(store.settings.publicByDefault);
+  // En modification, le nom existant ne suit pas les filtres.
+  const [nameTouched, setNameTouched] = useState(!!editing);
+  const [isPublic, setPublic] = useState(editing?.isPublic ?? store.settings.publicByDefault);
   const [busy, setBusy] = useState(false);
   const [created, setCreated] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -52,22 +55,20 @@ export default function PlaylistPreview({
   const djInfo = rule.sort === 'harmonic' || rule.sort === 'energy_arc' || rule.sort === 'tempo_asc' || rule.sort === 'tempo_desc';
   const fullName = `${store.settings.playlistPrefix}${name.trim() || auto.name}`.slice(0, 100);
   const nameTaken = useMemo(
-    () => !created && [...(store.library?.playlists ?? []).map((p) => p.name), ...store.saved.map((s) => s.name)].some((n) => n.toLowerCase() === fullName.toLowerCase()),
-    [created, fullName, store.library, store.saved],
+    () =>
+      !created &&
+      [...(store.library?.playlists ?? []), ...store.saved.map((s) => ({ id: s.spotifyId, name: s.name }))]
+        .filter((p) => p.id !== editing?.spotifyId)
+        .some((p) => p.name.toLowerCase() === fullName.toLowerCase()),
+    [created, fullName, store.library, store.saved, editing],
   );
 
   const create = async () => {
     setBusy(true);
     setError(null);
     try {
-      const saved = await store.createPlaylist({
-        name: name.trim() || auto.name,
-        description: auto.description,
-        isPublic,
-        tracks,
-        rule: effectiveRule,
-        pool,
-      });
+      const p = { name: name.trim() || auto.name, description: auto.description, isPublic, tracks, rule: effectiveRule, pool };
+      const saved = editing ? await store.updateLivingPlaylist(editing.spotifyId, p) : await store.createPlaylist(p);
       setCreated(saved.spotifyId);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -138,12 +139,16 @@ export default function PlaylistPreview({
               </>
             ) : (
               <button className="primary" onClick={create} disabled={busy}>
-                {busy ? 'Création…' : 'Créer sur Spotify'}
+                {editing ? (busy ? 'Enregistrement…' : 'Enregistrer les modifications') : busy ? 'Création…' : 'Créer sur Spotify'}
               </button>
             )}
           </div>
           {nameTaken && <p className="warn small">Une playlist porte déjà ce nom sur ton compte : Spotify en créera une deuxième.</p>}
-          {created && <p className="success small">Playlist créée. Tu la retrouves dans « Mes playlists » pour l’actualiser plus tard.</p>}
+          {created && (
+            <p className="success small">
+              {editing ? 'Modifications enregistrées sur Spotify.' : 'Playlist créée. Tu la retrouves dans « Mes playlists » pour l’actualiser plus tard.'}
+            </p>
+          )}
           {error && <p className="error-text small">{error}</p>}
           <TrackList
             tracks={tracks}

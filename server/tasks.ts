@@ -2,16 +2,15 @@
 // mêmes règles de génération, mêmes recommandations, même radar que dans l'interface.
 import fs from 'node:fs';
 import path from 'node:path';
-import { withDefaults, emptyAutoState, type AutoPlaylist, type Automations, type AutoState, type JobKind } from '../src/lib/automations';
+import { withDefaults, emptyAutoState, type AutoPlaylist, type Automations, type AutoState, type RunnableJob } from '../src/lib/automations';
+import { describeRefresh, migrateWeeklyDiscoveries, refreshDiscovery } from '../src/lib/discovery';
 import { fetchArtistTags, fetchAudioFeatures } from '../src/lib/enrich';
 import { livingRefresh } from '../src/lib/generator';
-import { songKey } from '../src/lib/dedupe';
 import { emptyHistory, mergePlays, playsFromApi, type HistoryStore, type RawPlay } from '../src/lib/history';
 import { mostPlayedIds, rankedUris, timeMachine, topTracksWhere } from '../src/lib/historyStats';
 import { HttpError } from '../src/lib/http';
 import { artistsByImportance, buildIndex } from '../src/lib/indexer';
 import { radarArtists, radarTracks, releaseRadar } from '../src/lib/radar';
-import { knownSets, recommend, seedsFor } from '../src/lib/recommend';
 import { encode } from '../src/lib/serialize';
 import * as sp from '../src/lib/spotify';
 import { syncLibrary } from '../src/lib/sync';
@@ -53,7 +52,7 @@ function loadIndex(userId: string) {
 function managedPlaylistIds(userId: string): Set<string> {
   const a = automations(userId);
   const ids = (getDoc<SavedPlaylist[]>(userId, 'saved') ?? []).map((s) => s.spotifyId);
-  for (const p of [a.discoveries, a.radar, a.timeMachine, a.monthlyTop]) if (p.playlistId) ids.push(p.playlistId);
+  for (const p of [a.radar, a.timeMachine, a.monthlyTop]) if (p.playlistId) ids.push(p.playlistId);
   return new Set(ids);
 }
 
@@ -73,7 +72,7 @@ export function mergeHistory(userId: string, plays: RawPlay[], files: string[] =
  * Récupère (ou recrée si elle a été supprimée) la playlist Spotify d'une playlist automatique,
  * et mémorise son id dans la configuration.
  */
-async function ensureAutoPlaylist(userId: string, key: 'discoveries' | 'radar' | 'timeMachine' | 'monthlyTop', description: string): Promise<string> {
+async function ensureAutoPlaylist(userId: string, key: 'radar' | 'timeMachine' | 'monthlyTop', description: string): Promise<string> {
   const conf = automations(userId)[key] as AutoPlaylist;
   if (conf.playlistId) {
     try {
@@ -115,6 +114,15 @@ async function sync(ctx: TaskContext): Promise<TaskResult> {
   });
   mergeHistory(userId, playsFromApi(await sp.getRecentlyPlayed(signal)));
   let msg = `${Object.keys(lib.tracks).length.toLocaleString('fr-FR')} titres, ${lib.playlists.length} playlists`;
+  // Titres de découvertes rangés dans une playlist depuis la dernière synchro : remplacés.
+  if ((getDoc<SavedPlaylist[]>(userId, 'saved') ?? []).some((s) => s.discovery)) {
+    try {
+      msg += ` · découvertes : ${await discoveryCheck({ ...ctx, target: undefined })}`;
+    } catch (e) {
+      if (signal.aborted) throw e;
+      msg += ` · découvertes : échec (${e instanceof Error ? e.message : e})`;
+    }
+  }
   if (automations(userId).librarySync.enrich) msg += ` · ${await enrich(ctx)}`;
   return msg;
 }
@@ -158,9 +166,47 @@ async function enrich(ctx: TaskContext): Promise<TaskResult> {
   return `+${after.f - before.f} audio-features, +${after.t - before.t} artistes avec genres`;
 }
 
-async function living({ userId, target }: TaskContext): Promise<TaskResult> {
+/** Écrit le résultat d'une mise à jour de découvertes, sans écraser une modification faite entre-temps. */
+function saveDiscovery(userId: string, id: string, r: NonNullable<Awaited<ReturnType<typeof refreshDiscovery>>>) {
+  updateDoc<SavedPlaylist[]>(userId, 'saved', (list) =>
+    (list ?? []).map((s) =>
+      s.spotifyId === id && s.discovery
+        ? {
+            ...s,
+            // La recette (source, taille) a pu être modifiée pendant la recherche : on ne reprend que l'état.
+            discovery: { ...s.discovery, current: r.discovery.current, proposed: r.discovery.proposed, proposedNames: r.discovery.proposedNames, kept: r.discovery.kept },
+            trackCount: r.trackCount,
+            updatedAt: r.updatedAt,
+          }
+        : s,
+    ),
+  );
+}
+
+function discoveryCtx(ctx: TaskContext) {
+  const { library, history, index } = loadIndex(ctx.userId);
+  const settings = getDoc<Settings>(ctx.userId, 'settings');
+  return {
+    library,
+    history,
+    index,
+    lastfmKey: settings?.lastfmKey || config.lastfmKey || undefined,
+    managed: managedPlaylistIds(ctx.userId),
+    onProgress: (label: string, done: number, total: number) => ctx.progress(label, done, total),
+    signal: ctx.signal,
+  };
+}
+
+async function living(ctx: TaskContext): Promise<TaskResult> {
+  const { userId, target } = ctx;
   const saved = (getDoc<SavedPlaylist[]>(userId, 'saved') ?? []).find((s) => s.spotifyId === target);
-  if (!saved) throw new Error('Playlist vivante introuvable (oubliée ?)');
+  if (!saved) throw new Error('Playlist introuvable (supprimée ou plus gérée par Sillon ?)');
+  if (saved.discovery) {
+    const r = (await refreshDiscovery(saved, discoveryCtx(ctx), 'renew'))!;
+    saveDiscovery(userId, saved.spotifyId, r);
+    await notify(userId, 'playlist', `« ${saved.name} » renouvelée`, `${r.added} nouvelles découvertes`, sp.playlistUrl(saved.spotifyId));
+    return `« ${saved.name} » : ${describeRefresh(r)}`;
+  }
   const { index } = loadIndex(userId);
   const { rule, uris } = livingRefresh(index, saved);
   await sp.setPlaylistItems(saved.spotifyId, uris);
@@ -171,42 +217,44 @@ async function living({ userId, target }: TaskContext): Promise<TaskResult> {
   return `« ${saved.name} » : ${uris.length} titres`;
 }
 
-async function discoveries(ctx: TaskContext): Promise<TaskResult> {
-  const { userId, signal } = ctx;
-  const conf = automations(userId).discoveries;
-  const { library, history } = loadIndex(userId);
-  const known = knownSets(library, history);
-  const state = autoState(userId);
-  // Ne jamais reproposer ce qui l'a déjà été les semaines précédentes.
-  for (const id of state.recommended) known.ids.add(id);
-  for (const k of state.recommendedNames) known.tracks.add(k);
-  const seeds = seedsFor(library, history, conf.seed);
-  if (!seeds.length) throw new Error('Pas assez de données pour choisir des artistes de départ');
-  const recos = await recommend({
-    seeds,
-    knownArtists: known.artists,
-    knownTracks: known.tracks,
-    knownIds: known.ids,
-    unknownArtistsOnly: conf.unknownOnly,
-    size: conf.size,
-    perArtist: 2,
-    onProgress: (label, done, total) => ctx.progress(label, done, total),
-    signal,
-  });
-  if (!recos.length) throw new Error('Aucune recommandation trouvée cette fois-ci');
-  const date = new Date().toLocaleDateString('fr-FR', { timeZone: config.timezone });
-  const id = await ensureAutoPlaylist(userId, 'discoveries', `${recos.length} titres choisis pour toi d’après ${seeds.slice(0, 3).map((s) => s.name).join(', ')}… — Sillon, ${date}`);
-  await sp.setPlaylistItems(id, recos.map((r) => r.spotify.uri));
-  updateDoc<Partial<AutoState>>(userId, 'autostate', (s) => {
-    const st = { ...emptyAutoState(), ...s };
-    return {
-      ...st,
-      recommended: [...recos.map((r) => r.spotify.id), ...st.recommended].slice(0, 2000),
-      recommendedNames: [...recos.map((r) => songKey(r.title, r.artist)), ...st.recommendedNames].slice(0, 2000),
-    };
-  });
-  await notify(userId, 'playlist', conf.name, `${recos.length} découvertes : ${recos.slice(0, 5).map((r) => `${r.artist} – ${r.title}`).join(', ')}…`, sp.playlistUrl(id));
-  return `${recos.length} titres`;
+/**
+ * Playlists de découvertes : remplace les titres likés (vérifiés directement auprès de Spotify) ou rangés
+ * dans une playlist. Sans cible : toutes, et seulement s'il y a quelque chose à retirer ; avec cible
+ * (« Actualiser » dans l'interface) : retire et complète jusqu'à la taille voulue.
+ */
+async function discoveryCheck(ctx: TaskContext): Promise<TaskResult> {
+  const { userId, target, signal } = ctx;
+  const list = (getDoc<SavedPlaylist[]>(userId, 'saved') ?? []).filter((s) => s.discovery && (!target || s.spotifyId === target));
+  if (!list.length) return target ? 'Playlist introuvable' : 'Aucune playlist de découvertes';
+  const base = discoveryCtx(ctx);
+  const parts: string[] = [];
+  for (const s of list) {
+    const current = s.discovery!.current.map((c) => c.id);
+    let liked: Set<string> | undefined;
+    try {
+      const flags = await sp.libraryContains(current.map((id) => `spotify:track:${id}`), signal);
+      liked = new Set(current.filter((_, i) => flags[i]));
+    } catch (e) {
+      // Vérification directe indisponible : on se contente de la bibliothèque synchronisée.
+      if (signal.aborted || !(e instanceof HttpError) || e.status >= 500) throw e;
+    }
+    const r = await refreshDiscovery(s, { ...base, liked }, target ? 'refresh' : 'auto');
+    if (!r) continue;
+    saveDiscovery(userId, s.spotifyId, r);
+    parts.push(`« ${s.name} » : ${describeRefresh(r)}`);
+  }
+  return parts.length ? parts.join(' · ') : 'Rien à remplacer';
+}
+
+/** Migrations de données au démarrage (idempotentes). */
+export function migrateUser(userId: string) {
+  const stored = getDoc<Partial<Automations>>(userId, 'automations');
+  if (!stored) return;
+  const m = migrateWeeklyDiscoveries(withDefaults(stored), autoState(userId), getDoc<SavedPlaylist[]>(userId, 'saved') ?? [], getDoc<Settings>(userId, 'settings')?.playlistPrefix ?? '');
+  if (!m) return;
+  putDoc(userId, 'saved', m.saved);
+  putDoc(userId, 'automations', m.automations);
+  console.log(`[sillon] ${userId} : « Découvertes de la semaine » déplacée dans Mes playlists`);
 }
 
 async function radar(ctx: TaskContext): Promise<TaskResult> {
@@ -296,12 +344,12 @@ export function exportUser(userId: string): string {
   return encode({ app: 'sillon', format: 1, exportedAt: new Date().toISOString(), user: userId, docs });
 }
 
-export const TASKS: Record<Exclude<JobKind, 'import'>, (ctx: TaskContext) => Promise<TaskResult>> = {
+export const TASKS: Record<RunnableJob, (ctx: TaskContext) => Promise<TaskResult>> = {
   record,
   sync,
   enrich,
   living,
-  discoveries,
+  discoveryCheck,
   radar,
   timeMachine: timeMachineTask,
   monthlyTop,

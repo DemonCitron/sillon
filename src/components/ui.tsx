@@ -109,6 +109,7 @@ export function ChipSelect({
   placeholder,
   maxSuggestions = 12,
   searchable = true,
+  allowCustom = false,
 }: {
   options: Option[];
   selected: string[];
@@ -116,6 +117,8 @@ export function ChipSelect({
   placeholder?: string;
   maxSuggestions?: number;
   searchable?: boolean;
+  /** Entrée (ou la puce « + … ») ajoute le texte saisi, même hors des options. */
+  allowCustom?: boolean;
 }) {
   const [query, setQuery] = useState('');
   const byValue = useMemo(() => new Map(options.map((o) => [o.value, o])), [options]);
@@ -137,9 +140,31 @@ export function ChipSelect({
         </div>
       )}
       {searchable && (
-        <input className="chip-search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={placeholder} />
+        <input
+          className="chip-search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={placeholder}
+          onKeyDown={(e) => {
+            if (!allowCustom || e.key !== 'Enter' || !q) return;
+            e.preventDefault();
+            if (!selected.includes(q)) onChange([...selected, q]);
+            setQuery('');
+          }}
+        />
       )}
       <div className="chips">
+        {allowCustom && q && !options.some((o) => o.label.toLowerCase() === q) && !selected.includes(q) && (
+          <button
+            className="chip"
+            onClick={() => {
+              onChange([...selected, q]);
+              setQuery('');
+            }}
+          >
+            + « {query.trim()} »
+          </button>
+        )}
         {suggestions.map((o) => (
           <button key={o.value} className="chip" onClick={() => toggle(o.value)}>
             {o.label}

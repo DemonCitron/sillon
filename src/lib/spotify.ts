@@ -229,8 +229,8 @@ export async function createPlaylist(name: string, description: string, isPublic
   });
 }
 
-export async function updatePlaylistDetails(id: string, name: string, description: string) {
-  await api(`/playlists/${id}`, { method: 'PUT', body: JSON.stringify({ name, description }) });
+export async function updatePlaylistDetails(id: string, name: string, description: string, isPublic?: boolean) {
+  await api(`/playlists/${id}`, { method: 'PUT', body: JSON.stringify({ name, description, ...(isPublic === undefined ? {} : { public: isPublic }) }) });
 }
 
 /** Remplace tout le contenu d'une playlist (PUT limité à 100 URIs, le reste en POST). */
@@ -254,6 +254,25 @@ export async function addPlaylistItems(id: string, uris: string[]) {
 export async function saveToLibrary(uris: string[]) {
   for (const part of chunk(uris, 40)) {
     await api(`/me/library?uris=${part.map(encodeURIComponent).join(',')}`, { method: 'PUT' });
+  }
+}
+
+/** Lesquelles de ces URIs sont dans la bibliothèque (titres likés, artistes suivis…), dans l'ordre. */
+export async function libraryContains(uris: string[], signal?: AbortSignal): Promise<boolean[]> {
+  const out: boolean[] = [];
+  for (const part of chunk(uris, 40)) {
+    out.push(...(await api<boolean[]>(`/me/library/contains?uris=${part.map(encodeURIComponent).join(',')}`, {}, signal)));
+  }
+  return out;
+}
+
+/** « Supprime » une playlist : Spotify ne supprime jamais, on la retire de la bibliothèque (unfollow). */
+export async function deletePlaylist(id: string) {
+  try {
+    await api(`/me/library?uris=${encodeURIComponent(`spotify:playlist:${id}`)}`, { method: 'DELETE' });
+  } catch (e) {
+    if (!(e instanceof HttpError) || (e.status !== 404 && e.status !== 405)) throw e;
+    await api(`/playlists/${id}/followers`, { method: 'DELETE' });
   }
 }
 

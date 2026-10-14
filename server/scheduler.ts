@@ -2,13 +2,13 @@
 // Une même tâche (ex. synchro) ne tourne jamais deux fois en parallèle pour un même compte,
 // ni la synchro en même temps que l'enrichissement.
 import { Cron } from 'croner';
-import { JOB_LABELS, toCron, withDefaults, type Automations, type JobKind, type JobRun, type Schedule } from '../src/lib/automations';
+import { JOB_LABELS, toCron, withDefaults, type Automations, type JobKind, type JobRun, type RunnableJob, type Schedule } from '../src/lib/automations';
 import type { SavedPlaylist } from '../src/lib/types';
 import { runAs } from './auth';
 import { config } from './config';
 import { finishRun, getDoc, getUser, listUsers, onDocChange, progressRun, pruneRuns, startRun } from './db';
 import { notify } from './notify';
-import { TASKS } from './tasks';
+import { migrateUser, TASKS } from './tasks';
 
 const running = new Map<string, { runId: number; controller: AbortController }>();
 const crons = new Map<string, Cron[]>();
@@ -24,7 +24,7 @@ export interface NextRun {
 }
 
 /** Lance une tâche (planifiée ou manuelle). Ne rejette jamais : le résultat va dans le journal. */
-export async function runJob(userId: string, kind: Exclude<JobKind, 'import'>, trigger: JobRun['trigger'], target?: string): Promise<number | null> {
+export async function runJob(userId: string, kind: RunnableJob, trigger: JobRun['trigger'], target?: string): Promise<number | null> {
   const key = lockKey(userId, kind, target);
   if (running.has(key)) return null;
   const user = getUser(userId);
@@ -82,7 +82,7 @@ export function schedule(userId: string) {
   const a = withDefaults(getDoc<Partial<Automations>>(userId, 'automations'));
   const saved = getDoc<SavedPlaylist[]>(userId, 'saved') ?? [];
   const jobs: Cron[] = [];
-  const add = (pattern: string, kind: Exclude<JobKind, 'import'>, target?: string) => {
+  const add = (pattern: string, kind: RunnableJob, target?: string) => {
     const c = new Cron(pattern, { timezone: config.timezone, protect: true, name: runKey(userId, kind, target) }, () => {
       void runJob(userId, kind, 'schedule', target);
     });
@@ -93,12 +93,14 @@ export function schedule(userId: string) {
   if (a.recordHistory) add('*/30 * * * *', 'record');
   if (a.librarySync.enabled) add(at(a.librarySync.schedule), 'sync');
   if (a.backups.enabled) add(at(a.backups.schedule), 'backup');
-  for (const k of ['discoveries', 'radar', 'timeMachine', 'monthlyTop'] as const) {
+  for (const k of ['radar', 'timeMachine', 'monthlyTop'] as const) {
     if (a[k].enabled) add(at(a[k].schedule), k);
   }
   if (a.livingRefresh) {
     for (const s of saved) if (s.schedule) add(at(s.schedule), 'living', s.spotifyId);
   }
+  // Découvertes : les titres likés depuis l'app Spotify sont remplacés dans l'heure.
+  if (saved.some((s) => s.discovery)) add('17 * * * *', 'discoveryCheck');
   crons.set(userId, jobs);
 }
 
@@ -115,7 +117,14 @@ export function nextRuns(userId: string): NextRun[] {
 export const runningRuns = (userId: string) => [...running.entries()].filter(([k]) => k.startsWith(`${userId}:`)).map(([, r]) => r.runId);
 
 export function startScheduler() {
-  for (const u of listUsers()) schedule(u.id);
+  for (const u of listUsers()) {
+    try {
+      migrateUser(u.id);
+    } catch (e) {
+      console.error(`[sillon] migration de ${u.id} impossible :`, e);
+    }
+    schedule(u.id);
+  }
   // Toute modification de la configuration ou des playlists vivantes replanifie immédiatement.
   onDocChange((userId, key) => {
     if (key === 'automations' || key === 'saved') schedule(userId);

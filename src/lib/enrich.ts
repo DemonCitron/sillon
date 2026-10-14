@@ -83,6 +83,15 @@ async function lastfmTags(name: string, apiKey: string, signal?: AbortSignal): P
   return tags.filter((t) => t.count >= 10).slice(0, 10).map((t) => t.name.toLowerCase());
 }
 
+/** Artistes les plus associés à un tag Last.fm (« k-pop », « shoegaze »…), du plus au moins représentatif. */
+export async function lastfmTagArtists(tag: string, apiKey: string, limit = 60, signal?: AbortSignal): Promise<string[]> {
+  const params = new URLSearchParams({ method: 'tag.gettopartists', tag, limit: String(limit), api_key: apiKey, format: 'json' });
+  const res = await fetchWithRetry(`https://ws.audioscrobbler.com/2.0/?${params}`, { signal, headers: serverHeaders() }, { retries: 2 });
+  const json = await res.json();
+  if (json.error) return [];
+  return ((json.topartists?.artist ?? []) as { name: string }[]).map((a) => a.name);
+}
+
 async function musicbrainzTags(name: string, signal?: AbortSignal): Promise<string[] | null> {
   const query = `artist:"${name.replace(/"/g, '')}"`;
   const res = await fetchWithRetry(

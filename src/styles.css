@@ -436,3 +436,34 @@ textarea { font: inherit; color: inherit; background: var(--surface); border: 1p
 .dot.running { background: var(--accent); animation: pulse 1s infinite alternate; }
 @keyframes pulse { to { opacity: 0.3; } }
 tr.run.error td:last-child { color: var(--bad); }
+
+/* ---------- Navigation, Mes playlists, découvertes ---------- */
+.tab.gear { font-size: 16px; padding: 5px 10px; }
+@media (max-width: 640px) {
+  .topbar { gap: 10px; }
+  .brand { font-size: 15px; }
+  .tab { padding: 7px 9px; font-size: 13.5px; }
+  .user span { display: none; }
+}
+
+.badge { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; padding: 2px 7px; border-radius: 99px; background: var(--surface-2); color: var(--text-2); flex: none; }
+.badge.discovery { background: var(--accent-soft); color: var(--accent); }
+.saved-main > .row { gap: 8px; align-items: center; flex-wrap: wrap; }
+
+.menu { position: relative; }
+.menu > summary { list-style: none; cursor: pointer; border: 1px solid var(--border); border-radius: 8px; padding: 4px 10px; background: var(--surface); }
+.menu > summary::-webkit-details-marker { display: none; }
+.menu[open] > summary { background: var(--surface-2); }
+.menu-items {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: 5; min-width: 190px;
+  display: flex; flex-direction: column; gap: 2px; padding: 6px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 6px 24px rgb(0 0 0 / 0.12);
+}
+.menu-items button { border: 0; text-align: left; background: none; }
+.menu-items button:hover { background: var(--surface-2); }
+.danger-text { color: var(--bad); }
+
+.edit-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-radius: var(--radius); background: var(--accent-soft); font-size: 13.5px; }
+.genre-ideas { align-items: center; }
+.access-help { display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; text-align: left; }
+.access-help p { margin: 0; }

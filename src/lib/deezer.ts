@@ -100,3 +100,17 @@ export async function relatedArtists(id: number, signal?: AbortSignal): Promise<
 export async function artistTop(id: number, limit = 10, signal?: AbortSignal): Promise<DzTrack[]> {
   return (await dz<{ data: DzTrack[] }>(`/artist/${id}/top?limit=${limit}`, signal)).data;
 }
+
+export interface DzPlaylist {
+  id: number;
+  title: string;
+  nb_tracks?: number;
+}
+
+export async function searchPlaylists(q: string, limit = 5, signal?: AbortSignal): Promise<DzPlaylist[]> {
+  return (await dz<{ data: DzPlaylist[] }>(`/search/playlist?q=${encodeURIComponent(q)}&limit=${limit}`, signal)).data;
+}
+
+export async function playlistTracks(id: number, limit = 100, signal?: AbortSignal): Promise<DzTrack[]> {
+  return (await dz<{ data: DzTrack[] }>(`/playlist/${id}/tracks?limit=${limit}`, signal)).data;
+}

@@ -162,31 +162,37 @@ describe('tâches', () => {
     expect(run.message).toContain('1 nouvelle');
   });
 
-  it('découvertes : crée la playlist, la réutilise, ne repropose jamais les mêmes titres', async () => {
+  it('découvertes : migration, renouvellement sans redite, remplacement des titres likés', async () => {
     seedLibrary();
-    db.putDoc(U, 'automations', { discoveries: { enabled: true, schedule: { freq: 'weekly', day: 1, hour: 7 }, name: 'Découvertes', size: 4, seed: 'recent', unknownOnly: true } });
-    let created = 0;
+    // Ancienne automatisation « Découvertes de la semaine », déjà passée une fois.
+    db.putDoc(U, 'automations', { discoveries: { enabled: true, schedule: { freq: 'weekly', day: 1, hour: 7 }, name: 'Découvertes', playlistId: 'auto-disc', size: 4, seed: 'recent', unknownOnly: true } });
+    db.putDoc(U, 'autostate', { recommended: ['old1', 'old2'], recommendedNames: ['k1', 'k2'], radarSeen: [], historyCursor: 0 });
+    const { migrateUser } = await import('./tasks');
+    migrateUser(U);
+    migrateUser(U); // idempotent
+    type Saved = { spotifyId: string; schedule: unknown; discovery: { current: { id: string }[]; proposed: string[]; kept: number } };
+    const saved = () => db.getDoc<Saved[]>(U, 'saved')!.filter((s) => s.spotifyId === 'auto-disc');
+    expect(saved()).toHaveLength(1);
+    expect(saved()[0]).toMatchObject({ schedule: { freq: 'weekly' }, discovery: { current: [{ id: 'old1' }, { id: 'old2' }] } });
+    expect(db.getDoc<{ discoveries: { enabled: boolean } }>(U, 'automations')!.discoveries.enabled).toBe(false);
+
     const setItems: string[][] = [];
-    const deezerTop = (artist: string) => ({ data: [1, 2, 3, 4].map((n) => ({ id: n, title: `${artist} hit ${n}`, duration: 200, preview: '', artist: { id: 9, name: artist }, album: { id: 1, title: 'A' } })) });
-    const calls = fakeNet((url, init) => {
+    let liked = new Set<string>();
+    const deezerTop = (artist: string) => ({ data: Array.from({ length: 10 }, (_, n) => ({ id: n, title: `${artist} hit ${n}`, duration: 200, preview: '', artist: { id: 9, name: artist }, album: { id: 1, title: 'A' } })) });
+    fakeNet((url, init) => {
       const m = init?.method ?? 'GET';
       if (url.hostname === 'api.deezer.com') {
         if (url.pathname === '/search/artist') return { json: { data: [{ id: 1, name: 'Seed Artist' }] } };
-        if (url.pathname === '/artist/1/related') return { json: { data: [{ id: 2, name: 'New One' }, { id: 3, name: 'New Two' }] } };
-        if (url.pathname === '/artist/2/top') return { json: deezerTop('New One') };
-        if (url.pathname === '/artist/3/top') return { json: deezerTop('New Two') };
+        if (url.pathname === '/artist/1/related') return { json: { data: [{ id: 2, name: 'New One' }, { id: 3, name: 'New Two' }, { id: 4, name: 'New Three' }] } };
+        const top = url.pathname.match(/^\/artist\/(\d)\/top$/);
+        if (top) return { json: deezerTop(['', '', 'New One', 'New Two', 'New Three'][Number(top[1])]) };
       }
       if (url.pathname === '/v1/search') {
         const q = url.searchParams.get('q')!;
         const [, title, artist] = q.match(/track:"(.+)" artist:"(.+)"/)!;
         return { json: { tracks: { items: [rawTrack(title.replace(/\W+/g, '_'), title, artist)], next: null } } };
       }
-      if (url.pathname === '/v1/me/playlists' && m === 'POST') {
-        created++;
-        return { status: 201, json: { id: 'auto-disc', external_urls: { spotify: '' } } };
-      }
-      if (url.pathname === '/v1/playlists/auto-disc' && m === 'GET') return { json: { id: 'auto-disc', name: 'Découvertes', description: '', snapshot_id: 's', owner: { id: U } } };
-      if (url.pathname === '/v1/playlists/auto-disc' && m === 'PUT') return { json: {} };
+      if (url.pathname === '/v1/me/library/contains') return { json: url.searchParams.get('uris')!.split(',').map((u) => liked.has(u.split(':')[2])) };
       if (url.pathname === '/v1/playlists/auto-disc/items' && m === 'PUT') {
         setItems.push(JSON.parse(String(init!.body)).uris);
         return { json: { snapshot_id: 'x' } };
@@ -194,17 +200,28 @@ describe('tâches', () => {
       return undefined;
     });
 
-    await sched.runJob(U, 'discoveries', 'manual');
-    expect(db.listRuns(U)[0]).toMatchObject({ kind: 'discoveries', status: 'ok' });
-    await sched.runJob(U, 'discoveries', 'manual');
-    expect(db.listRuns(U)[0]).toMatchObject({ kind: 'discoveries', status: 'ok' });
-
-    expect(created).toBe(1); // playlist créée une seule fois, puis réutilisée
-    expect(setItems).toHaveLength(2);
+    // Renouvellement : 4 titres neufs, jamais déjà proposés.
+    await sched.runJob(U, 'living', 'manual', 'auto-disc');
+    expect(db.listRuns(U)[0]).toMatchObject({ kind: 'living', status: 'ok' });
     expect(setItems[0]).toHaveLength(4);
-    // Semaine 2 : uniquement des titres jamais proposés.
-    expect(setItems[1].some((u) => setItems[0].includes(u))).toBe(false);
-    expect(calls.some((c) => c.url.pathname === '/v1/playlists/auto-disc' && c.method === 'PUT')).toBe(true);
+    expect(setItems[0].some((u) => u.endsWith('old1') || u.endsWith('old2'))).toBe(false);
+    const first = saved()[0].discovery.current.map((c) => c.id);
+
+    // Rien de liké : la vérification ne touche pas à la playlist.
+    await sched.runJob(U, 'discoveryCheck', 'manual');
+    expect(db.listRuns(U)[0]).toMatchObject({ kind: 'discoveryCheck', status: 'ok', message: 'Rien à remplacer' });
+    expect(setItems).toHaveLength(1);
+
+    // Un titre liké dans l'app Spotify : remplacé par une découverte jamais proposée.
+    liked = new Set([first[0]]);
+    await sched.runJob(U, 'discoveryCheck', 'manual');
+    expect(db.listRuns(U)[0]).toMatchObject({ status: 'ok' });
+    const after = setItems[1].map((u) => u.split(':')[2]);
+    expect(after).toHaveLength(4);
+    expect(after).not.toContain(first[0]);
+    expect(after.slice(0, 3)).toEqual(first.slice(1));
+    expect(saved()[0].discovery.kept).toBe(1);
+    expect(saved()[0].discovery.proposed).toEqual(expect.arrayContaining([...first, after[3], 'old1']));
   });
 
   it('radar : playlist des sorties et notification des nouveautés seulement', async () => {
@@ -269,17 +286,23 @@ describe('tâches', () => {
 
 describe('planification', () => {
   it('planifie selon la configuration et replanifie à chaque changement', () => {
-    db.putDoc(U, 'automations', { recordHistory: true, discoveries: { enabled: true, schedule: { freq: 'weekly', day: 1, hour: 7 } } });
+    db.putDoc(U, 'saved', []);
+    db.putDoc(U, 'automations', { recordHistory: true, radar: { enabled: true, schedule: { freq: 'weekly', day: 1, hour: 7 } } });
     sched.startScheduler();
     const next = sched.nextRuns(U);
-    const disc = next.find((n) => n.kind === 'discoveries')!;
-    const d = new Date(disc.at);
+    const radar = next.find((n) => n.kind === 'radar')!;
+    const d = new Date(radar.at);
     // Lundi 7h, heure de Paris.
     expect(new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', weekday: 'long', hour: 'numeric' }).format(d)).toBe('lundi 07 h');
     expect(next.some((n) => n.kind === 'record')).toBe(true);
-    // Une playlist vivante planifiée apparaît dès qu'elle est enregistrée.
-    db.putDoc(U, 'saved', [{ spotifyId: 'live1', name: 'V', description: '', rule: {}, createdAt: '', updatedAt: '', trackCount: 0, isPublic: false, schedule: { freq: 'daily', day: 1, hour: 6 } }]);
+    expect(next.some((n) => n.kind === 'discoveryCheck')).toBe(false);
+    // Une playlist vivante planifiée apparaît dès qu'elle est enregistrée ; des découvertes ajoutent la vérification horaire.
+    db.putDoc(U, 'saved', [
+      { spotifyId: 'live1', name: 'V', description: '', rule: {}, createdAt: '', updatedAt: '', trackCount: 0, isPublic: false, schedule: { freq: 'daily', day: 1, hour: 6 } },
+      { spotifyId: 'disc1', name: 'D', description: '', rule: {}, createdAt: '', updatedAt: '', trackCount: 0, isPublic: false, discovery: { source: 'recent', size: 10, unknownArtistsOnly: true, current: [], proposed: [], proposedNames: [] } },
+    ]);
     expect(sched.nextRuns(U).some((n) => n.kind === 'living' && n.target === 'live1')).toBe(true);
+    expect(sched.nextRuns(U).some((n) => n.kind === 'discoveryCheck')).toBe(true);
     sched.stopScheduler();
   });
 

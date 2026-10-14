@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { JOB_LABELS, type AutoPlaylist, type Automations, type Frequency, type JobKind, type JobRun, type Schedule } from '../lib/automations';
+import { JOB_LABELS, type AutoPlaylist, type Automations, type Frequency, type JobKind, type JobRun, type RunnableJob, type Schedule } from '../lib/automations';
 import { testNotification } from '../lib/remote';
 import { playlistUrl } from '../lib/spotify';
 import { useStore } from '../store';
@@ -54,38 +54,39 @@ const duration = (r: JobRun) => {
   return s < 60 ? `${s.toFixed(s < 10 ? 1 : 0)} s` : `${Math.round(s / 60)} min`;
 };
 
-export default function AutomationsPage() {
+/** Prochaine et dernière exécution d'une tâche serveur, avec « Lancer maintenant ». */
+export function JobRow({ kind, target, children }: { kind: RunnableJob; target?: string; children?: React.ReactNode }) {
+  const store = useStore();
+  const jobs = store.serverJobs;
+  const running = new Set(jobs?.running ?? []);
+  const match = (r: { kind: JobKind; target?: string }) => r.kind === kind && (target === undefined || r.target === target);
+  const next = jobs?.next.find(match);
+  const last = jobs?.runs.find((r) => match(r) && r.status !== 'running');
+  const busy = jobs?.runs.some((r) => running.has(r.id) && match(r));
+  return (
+    <div className="auto-meta small">
+      {next && <span className="muted">Prochaine : {fmtDate(next.at)}</span>}
+      {last && (
+        <span className={last.status === 'error' ? 'error-text' : 'muted'}>
+          Dernière : {fmtDate(last.startedAt)} · {last.status === 'ok' ? '✓' : '✗'} {last.message}
+        </span>
+      )}
+      <span className="spacer" />
+      {children}
+      <AsyncButton disabled={busy} onClick={() => store.runServerJob(kind, target)}>
+        {busy ? 'En cours…' : 'Lancer maintenant'}
+      </AsyncButton>
+    </div>
+  );
+}
+
+/** Playlists automatiques (mode serveur), affichées dans Mes playlists. */
+export function AutoPlaylistCards() {
   const store = useStore();
   const a = store.automations;
   const set = (fn: (a: Automations) => Automations) => store.updateAutomations(fn);
-  const jobs = store.serverJobs;
-  const running = new Set(jobs?.running ?? []);
-  const nextOf = (kind: JobKind, target?: string) => jobs?.next.find((n) => n.kind === kind && (target === undefined || n.target === target));
-  const run = (kind: JobKind, target?: string) => store.runServerJob(kind, target);
-  const isRunning = (kind: JobKind, target?: string) => jobs?.runs.some((r) => running.has(r.id) && r.kind === kind && (target === undefined || r.target === target));
-  const living = store.saved;
 
-  const Row = ({ kind, children, target }: { kind: JobKind; children?: React.ReactNode; target?: string }) => {
-    const next = nextOf(kind, target);
-    const last = jobs?.runs.find((r) => r.kind === kind && (target === undefined || r.target === target) && r.status !== 'running');
-    return (
-      <div className="auto-meta small">
-        {next && <span className="muted">Prochaine : {fmtDate(next.at)}</span>}
-        {last && (
-          <span className={last.status === 'error' ? 'error-text' : 'muted'}>
-            Dernière : {fmtDate(last.startedAt)} · {last.status === 'ok' ? '✓' : '✗'} {last.message}
-          </span>
-        )}
-        <span className="spacer" />
-        {children}
-        <AsyncButton disabled={isRunning(kind, target)} onClick={() => run(kind, target)}>
-          {isRunning(kind, target) ? 'En cours…' : 'Lancer maintenant'}
-        </AsyncButton>
-      </div>
-    );
-  };
-
-  const autoCard = <K extends 'discoveries' | 'radar' | 'timeMachine' | 'monthlyTop'>(key: K, title: string, hint: string, extra?: React.ReactNode) => {
+  const autoCard = <K extends 'radar' | 'timeMachine' | 'monthlyTop'>(key: K, title: string, hint: string, extra?: React.ReactNode) => {
     const conf = a[key] as AutoPlaylist;
     return (
       <section className={conf.enabled ? 'panel auto on' : 'panel auto'}>
@@ -109,16 +110,60 @@ export default function AutomationsPage() {
           </label>
         )}
         {extra}
-        <Row kind={key} />
+        <JobRow kind={key} />
       </section>
     );
   };
 
   return (
+    <div className="grid">
+      {autoCard(
+        'radar',
+        'Radar de sorties',
+        'Nouveaux albums et singles de tes artistes (suivis, tops, les plus présents), avec notification des nouveautés.',
+        <div className="row wrap">
+          <label className="field narrow">
+            <span>Fenêtre</span>
+            <select value={a.radar.days} onChange={(e) => set((x) => ({ ...x, radar: { ...x.radar, days: Number(e.target.value) } }))}>
+              <option value={7}>7 jours</option>
+              <option value={14}>14 jours</option>
+              <option value={30}>30 jours</option>
+            </select>
+          </label>
+          <label className="field">
+            <span>Pour les albums</span>
+            <select value={a.radar.albumTracks} onChange={(e) => set((x) => ({ ...x, radar: { ...x.radar, albumTracks: e.target.value as 'all' | 'first3' } }))}>
+              <option value="first3">les 3 premiers titres</option>
+              <option value="all">tous les titres</option>
+            </select>
+          </label>
+        </div>,
+      )}
+      {autoCard('timeMachine', 'Il y a un an', 'Tes titres les plus écoutés à la même époque l’an dernier (nécessite un historique).')}
+      {autoCard(
+        'monthlyTop',
+        'Top du mois',
+        'Tes titres les plus écoutés le mois précédent (nécessite un historique).',
+        <label className="field narrow">
+          <span>Titres</span>
+          <input type="number" min={10} max={100} value={a.monthlyTop.size} onChange={(e) => set((x) => ({ ...x, monthlyTop: { ...x.monthlyTop, size: Math.max(5, Math.min(100, Number(e.target.value) || 40)) } }))} />
+        </label>,
+      )}
+    </div>
+  );
+}
+
+/** Tâches de fond du serveur (Réglages › Automatisations). Les playlists automatiques sont dans Mes playlists. */
+export default function AutomationsPage() {
+  const store = useStore();
+  const a = store.automations;
+  const set = (fn: (a: Automations) => Automations) => store.updateAutomations(fn);
+
+  return (
     <div className="automations">
       <p className="muted">
-        Ces tâches tournent sur ton serveur, même quand l’app est fermée (fuseau {store.server?.timezone}). Chaque playlist automatique
-        réutilise la même playlist Spotify d’une fois sur l’autre : son lien ne change pas.
+        Ces tâches tournent sur ton serveur, même quand l’app est fermée (fuseau {store.server?.timezone}). Les playlists automatiques (Radar, Il y a
+        un an, Top du mois) et les plannings de tes playlists se règlent dans Mes playlists.
       </p>
 
       <div className="grid">
@@ -130,7 +175,7 @@ export default function AutomationsPage() {
             </label>
           </header>
           <p className="muted small">Relève tes 50 dernières écoutes toutes les 30 minutes : ton historique reste complet sans rien faire (remplace le worker Cloudflare).</p>
-          <Row kind="record" />
+          <JobRow kind="record" />
         </section>
 
         <section className={a.librarySync.enabled ? 'panel auto on' : 'panel auto'}>
@@ -148,107 +193,24 @@ export default function AutomationsPage() {
               puis enrichir (genres & moods)
             </label>
           </div>
-          <Row kind="sync">
-            <AsyncButton disabled={isRunning('enrich')} onClick={() => run('enrich')}>
-              Enrichir seulement
-            </AsyncButton>
-          </Row>
+          <JobRow kind="sync">
+            <AsyncButton onClick={() => store.runServerJob('enrich')}>Enrichir seulement</AsyncButton>
+          </JobRow>
         </section>
-      </div>
 
-      <section className={a.livingRefresh ? 'panel auto on' : 'panel auto'}>
-        <header>
-          <label className="check auto-title">
-            <input type="checkbox" checked={a.livingRefresh} onChange={(e) => set((x) => ({ ...x, livingRefresh: e.target.checked }))} />
-            <h3>Playlists vivantes</h3>
-          </label>
-        </header>
-        <p className="muted small">Nouveau tirage automatique selon leur recette, en gardant tes titres épinglés et exclus.</p>
-        {living.length === 0 ? (
-          <p className="muted small">Aucune playlist vivante : crée-en depuis Playlists › Suggestions ou Créateur.</p>
-        ) : (
-          <ul className="living-schedules">
-            {living.map((s) => (
-              <li key={s.spotifyId}>
-                <a href={playlistUrl(s.spotifyId)} target="_blank" rel="noreferrer" className="living-name">
-                  {s.name}
-                </a>
-                <span className="row">
-                  <select
-                    value={s.schedule ? 'on' : 'off'}
-                    onChange={(e) => store.setLivingSchedule(s.spotifyId, e.target.value === 'on' ? { freq: 'weekly', day: 1, hour: 6 } : null)}
-                    aria-label={`Actualisation de ${s.name}`}
-                  >
-                    <option value="off">Manuelle</option>
-                    <option value="on">Automatique</option>
-                  </select>
-                  {s.schedule && <SchedulePicker value={s.schedule} onChange={(sc) => store.setLivingSchedule(s.spotifyId, sc)} />}
-                </span>
-                <Row kind="living" target={s.spotifyId} />
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+        <section className={a.livingRefresh ? 'panel auto on' : 'panel auto'}>
+          <header>
+            <label className="check auto-title">
+              <input type="checkbox" checked={a.livingRefresh} onChange={(e) => set((x) => ({ ...x, livingRefresh: e.target.checked }))} />
+              <h3>Plannings des playlists Sillon</h3>
+            </label>
+          </header>
+          <p className="muted small">
+            Active les actualisations et renouvellements planifiés réglés playlist par playlist dans Mes playlists. Les titres de découvertes likés sont
+            remplacés toutes les heures, quel que soit ce réglage.
+          </p>
+        </section>
 
-      <div className="grid">
-        {autoCard(
-          'discoveries',
-          'Découvertes de la semaine',
-          'Titres d’artistes proches de tes écoutes, jamais écoutés ni déjà proposés les semaines précédentes.',
-          <div className="row wrap">
-            <label className="field narrow">
-              <span>Titres</span>
-              <input type="number" min={10} max={80} value={a.discoveries.size} onChange={(e) => set((x) => ({ ...x, discoveries: { ...x.discoveries, size: Math.max(5, Math.min(80, Number(e.target.value) || 30)) } }))} />
-            </label>
-            <label className="field">
-              <span>D’après</span>
-              <select value={a.discoveries.seed} onChange={(e) => set((x) => ({ ...x, discoveries: { ...x.discoveries, seed: e.target.value as 'recent' | 'alltime' } }))}>
-                <option value="recent">mes écoutes récentes</option>
-                <option value="alltime">mes favoris de toujours</option>
-              </select>
-            </label>
-            <label className="check">
-              <input type="checkbox" checked={a.discoveries.unknownOnly} onChange={(e) => set((x) => ({ ...x, discoveries: { ...x.discoveries, unknownOnly: e.target.checked } }))} />
-              artistes inconnus uniquement
-            </label>
-          </div>,
-        )}
-        {autoCard(
-          'radar',
-          'Radar de sorties',
-          'Nouveaux albums et singles de tes artistes (suivis, tops, les plus présents), avec notification des nouveautés.',
-          <div className="row wrap">
-            <label className="field narrow">
-              <span>Fenêtre</span>
-              <select value={a.radar.days} onChange={(e) => set((x) => ({ ...x, radar: { ...x.radar, days: Number(e.target.value) } }))}>
-                <option value={7}>7 jours</option>
-                <option value={14}>14 jours</option>
-                <option value={30}>30 jours</option>
-              </select>
-            </label>
-            <label className="field">
-              <span>Pour les albums</span>
-              <select value={a.radar.albumTracks} onChange={(e) => set((x) => ({ ...x, radar: { ...x.radar, albumTracks: e.target.value as 'all' | 'first3' } }))}>
-                <option value="first3">les 3 premiers titres</option>
-                <option value="all">tous les titres</option>
-              </select>
-            </label>
-          </div>,
-        )}
-        {autoCard('timeMachine', 'Il y a un an', 'Tes titres les plus écoutés à la même époque l’an dernier (nécessite un historique).')}
-        {autoCard(
-          'monthlyTop',
-          'Top du mois',
-          'Tes titres les plus écoutés le mois précédent (nécessite un historique).',
-          <label className="field narrow">
-            <span>Titres</span>
-            <input type="number" min={10} max={100} value={a.monthlyTop.size} onChange={(e) => set((x) => ({ ...x, monthlyTop: { ...x.monthlyTop, size: Math.max(5, Math.min(100, Number(e.target.value) || 40)) } }))} />
-          </label>,
-        )}
-      </div>
-
-      <div className="grid">
         <section className={a.backups.enabled ? 'panel auto on' : 'panel auto'}>
           <header>
             <label className="check auto-title">
@@ -273,11 +235,11 @@ export default function AutomationsPage() {
               </select>
             </label>
           </div>
-          <Row kind="backup" />
+          <JobRow kind="backup" />
         </section>
-
-        <Notifications />
       </div>
+
+      <Notifications />
 
       <JobLog />
     </div>
@@ -351,7 +313,7 @@ function JobLog() {
   const store = useStore();
   const jobs = store.serverJobs;
   const [all, setAll] = useState(false);
-  const nameOf = (r: JobRun) => (r.kind === 'living' ? `« ${store.saved.find((s) => s.spotifyId === r.target)?.name ?? 'playlist'} »` : '');
+  const nameOf = (r: JobRun) => (r.target && (r.kind === 'living' || r.kind === 'discoveryCheck') ? `« ${store.saved.find((s) => s.spotifyId === r.target)?.name ?? 'playlist'} »` : '');
   if (!jobs) return null;
   const runs = all ? jobs.runs : jobs.runs.slice(0, 12);
   return (

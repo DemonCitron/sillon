@@ -169,6 +169,28 @@ export interface Rule {
   seed: number;
 }
 
+export type DiscoverySource = 'recent' | 'alltime' | 'genre' | 'artists' | 'playlist';
+
+/** Recette d'une playlist de découvertes : ce qu'on cherche, et ce qui a déjà été proposé. */
+export interface DiscoveryRecipe {
+  source: DiscoverySource;
+  /** Genres (tags libres : « k-pop », « shoegaze »…) pour la source `genre`. */
+  genres?: string[];
+  /** Noms d'artistes pour la source `artists`. */
+  artists?: string[];
+  /** Playlist à prolonger pour la source `playlist`. */
+  playlistId?: string;
+  size: number;
+  unknownArtistsOnly: boolean;
+  /** Titres actuellement dans la playlist (id Spotify + songKey). */
+  current: { id: string; key: string }[];
+  /** Tout ce qui a déjà été proposé (ids, songKeys) : jamais reproposé. */
+  proposed: string[];
+  proposedNames: string[];
+  /** Titres remplacés parce que likés ou rangés dans une playlist, depuis la création. */
+  kept?: number;
+}
+
 export interface SavedPlaylist {
   spotifyId: string;
   name: string;
@@ -182,6 +204,11 @@ export interface SavedPlaylist {
   isPublic: boolean;
   /** Mode serveur : actualisation automatique (null/absent = manuelle). */
   schedule?: Schedule | null;
+  /**
+   * Présent pour une playlist de découvertes. `rule` ne sert alors qu'aux retouches manuelles
+   * (épinglés gardés, exclus jamais reproposés).
+   */
+  discovery?: DiscoveryRecipe;
 }
 
 export interface Settings {

@@ -58,6 +58,9 @@ async function tokenRequest(body: Record<string, string>): Promise<TokenResponse
 
 export class AccessDenied extends Error {}
 
+/** Message reconnu par l'écran d'accueil, qui affiche alors la marche à suivre. */
+export const NOT_REGISTERED = 'Ton compte Spotify n’est pas encore autorisé sur ce serveur (Spotify : 403).';
+
 /** Échange le code reçu sur /auth/callback, crée ou met à jour l'utilisateur. */
 export async function completeLogin(code: string, state: string): Promise<string> {
   const p = pending.get(state);
@@ -67,7 +70,8 @@ export async function completeLogin(code: string, state: string): Promise<string
   if (!config.clientSecret) body.code_verifier = p.verifier;
   const t = await tokenRequest(body);
   const meRes = await fetch('https://api.spotify.com/v1/me', { headers: { Authorization: `Bearer ${t.access_token}` } });
-  if (!meRes.ok) throw new Error(`Spotify /me : ${meRes.status} — ce compte est-il ajouté dans User Management de l’app Spotify ?`);
+  if (meRes.status === 403) throw new AccessDenied(NOT_REGISTERED);
+  if (!meRes.ok) throw new Error(`Spotify /me : ${meRes.status}`);
   const me = (await meRes.json()) as { id: string; display_name: string | null; images?: { url: string }[] };
   if (config.allowedUsers.length && !config.allowedUsers.includes(me.id)) {
     throw new AccessDenied(`Le compte Spotify « ${me.id} » n’est pas autorisé sur ce serveur (ALLOWED_SPOTIFY_IDS).`);

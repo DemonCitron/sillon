@@ -26,6 +26,8 @@ export const config = {
   /** Ids Spotify autorisés (vide = tous ceux que l'app Spotify accepte, 5 max en mode dev). */
   allowedUsers: (env.ALLOWED_SPOTIFY_IDS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
   timezone: env.TZ?.trim() || 'Europe/Paris',
+  /** Optionnel : contact affiché à un proche dont le compte n'est pas encore autorisé (e-mail, pseudo…). */
+  adminContact: env.ADMIN_CONTACT?.trim() ?? '',
   /** Garde des exports JSON quotidiens sur disque (jours). */
   version: env.SILLON_VERSION ?? 'dev',
 };
