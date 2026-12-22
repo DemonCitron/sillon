@@ -12,6 +12,8 @@ import type { HistoryStore, RawPlay } from '../src/lib/history';
 import { buildIndex } from '../src/lib/indexer';
 import { buildTasteCard, type TasteCard } from '../src/lib/social';
 import type { FeatureStore, Library, Settings, TagStore } from '../src/lib/types';
+import { applyLibraryOp, type LibraryOp } from '../src/lib/libraryOps';
+import { decode } from '../src/lib/serialize';
 import { AccessDenied, completeLogin, loginUrl, userAccessToken } from './auth';
 import { config, secureCookies } from './config';
 import {
@@ -30,10 +32,11 @@ import {
   putDocRaw,
   sessionUser,
   touchUser,
+  updateDoc,
 } from './db';
 import { notify } from './notify';
 import { cancelJob, nextRuns, runJob, runningRuns, schedule, startScheduler, stopScheduler } from './scheduler';
-import { exportUser, mergeHistory } from './tasks';
+import { exportUser, mergeHistory, opsDuringSync, restoreExport } from './tasks';
 
 type Env = { Variables: { userId: string } };
 const app = new Hono<Env>();
@@ -85,7 +88,7 @@ api.get('/config', (c) => {
     lastfm: !!config.lastfmKey,
     baseUrl: config.baseUrl,
     adminContact: config.adminContact || undefined,
-    user: u ? { id: u.id, name: u.name, image: u.image, needsReauth: !!u.needs_reauth } : null,
+    user: u ? { id: u.id, name: u.name, image: u.image, needsReauth: !!u.needs_reauth, authorizedAt: u.authorized_at ?? undefined } : null,
   });
 });
 
@@ -141,6 +144,21 @@ api.put('/kv/:key', async (c) => {
   return res.ok ? c.json({ rev: res.rev }) : c.json({ error: 'Conflit', rev: res.rev }, 409);
 });
 
+// Like, ajout à une playlist… : seule l'opération circule, pas la bibliothèque entière (plusieurs Mo).
+const LIBRARY_OPS = new Set<LibraryOp['op']>(['like', 'unlike', 'follow', 'playlistContent', 'playlistAdd', 'playlistDelete']);
+api.post('/library/op', async (c) => {
+  const userId = c.get('userId');
+  const op = await c.req.json<LibraryOp>().catch(() => null);
+  if (!op || !LIBRARY_OPS.has(op.op)) return c.json({ error: 'Opération inconnue' }, 400);
+  if ('ids' in op ? !Array.isArray(op.ids) : typeof op.id !== 'string') return c.json({ error: 'Opération invalide' }, 400);
+  if (op.op === 'playlistContent' && !Array.isArray(op.uris)) return c.json({ error: 'Opération invalide' }, 400);
+  const before = docRevs(userId).library ?? 0;
+  if (!before) return c.json({ error: 'Bibliothèque pas encore synchronisée' }, 409);
+  updateDoc<Library>(userId, 'library', (lib) => applyLibraryOp(lib!, op));
+  opsDuringSync.get(userId)?.push(op);
+  return c.json({ before, rev: docRevs(userId).library });
+});
+
 api.post('/history/import', async (c) => {
   const { plays, files } = await c.req.json<{ plays: RawPlay[]; files?: string[] }>();
   if (!Array.isArray(plays)) return c.json({ error: 'plays manquant' }, 400);
@@ -157,7 +175,7 @@ api.get('/jobs', (c) => {
   return c.json({ runs: listRuns(userId), running: runningRuns(userId), next: nextRuns(userId) });
 });
 
-const RUNNABLE = new Set<JobKind>(['record', 'sync', 'enrich', 'living', 'discoveryCheck', 'radar', 'timeMachine', 'monthlyTop', 'backup']);
+const RUNNABLE = new Set<JobKind>(['record', 'sync', 'enrich', 'living', 'discoveryCheck', 'radar', 'timeMachine', 'monthlyTop', 'recap', 'lastfm', 'backup']);
 api.post('/jobs/:kind/run', async (c) => {
   const kind = c.req.param('kind') as JobKind;
   if (!RUNNABLE.has(kind)) return c.json({ error: 'Tâche inconnue' }, 404);
@@ -207,6 +225,18 @@ api.get('/export', (c) =>
     'Content-Disposition': `attachment; filename="sillon-export-${new Date().toISOString().slice(0, 10)}.json"`,
   }),
 );
+
+// Restauration d'un export complet. L'état actuel est d'abord exporté sur le disque du serveur.
+api.post('/import', async (c) => {
+  const userId = c.get('userId');
+  if (runningRuns(userId).length) return c.json({ error: 'Une tâche est en cours : attends qu’elle se termine, puis réessaie.' }, 409);
+  try {
+    const result = restoreExport(userId, decode(await c.req.text()), c.req.query('force') === '1');
+    return 'otherUser' in result ? c.json(result, 409) : c.json(result);
+  } catch (e) {
+    return c.json({ error: e instanceof SyntaxError ? 'Ce fichier n’est pas du JSON.' : e instanceof Error ? e.message : String(e) }, 400);
+  }
+});
 
 app.route('/api', api);
 

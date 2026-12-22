@@ -197,6 +197,11 @@ describe('tâches', () => {
         setItems.push(JSON.parse(String(init!.body)).uris);
         return { json: { snapshot_id: 'x' } };
       }
+      // La playlist réelle est relue avant chaque réécriture.
+      if (url.pathname === '/v1/playlists/auto-disc/items') {
+        const now = setItems.at(-1) ?? ['spotify:track:old1', 'spotify:track:old2'];
+        return { json: { items: now.map((u) => ({ item: rawTrack(u.split(':')[2], u, 'X') })), next: null } };
+      }
       return undefined;
     });
 
@@ -321,9 +326,139 @@ describe('planification', () => {
     db.upsertUser({ id: 'bob', name: 'Bob', refreshToken: 'revoked', accessToken: 'old', expiresAt: 0 });
     fakeNet((url) => (url.hostname === 'accounts.spotify.com' ? { status: 400, json: { error: 'invalid_grant', error_description: 'Refresh token revoked' } } : undefined));
     const { userAccessToken } = await import('./auth');
-    await expect(userAccessToken('bob')).rejects.toThrow('revoked');
+    await expect(userAccessToken('bob')).rejects.toThrow('Session Spotify expirée');
     expect(db.getUser('bob')?.needs_reauth).toBe(1);
     // Les tâches planifiées d'un compte à reconnecter ne tournent plus.
     expect(await sched.runJob('bob', 'record', 'schedule')).toBeNull();
+  });
+});
+
+// ---------- Garde-fous et données ----------
+
+describe('ne jamais perdre de titres', () => {
+  const living = (rule: object) => ({ spotifyId: 'L', name: 'Mes nouveautés', description: '', rule, createdAt: '', updatedAt: '', trackCount: 2, isPublic: false, schedule: { freq: 'daily', day: 1, hour: 6 } });
+  type Backup = { id: string; auto?: boolean; playlists: { id: string; trackIds: string[] }[] };
+  const setup = async (rule: object, readStatus = 200) => {
+    const { defaultRule } = await import('../src/lib/generator');
+    seedLibrary();
+    db.putDoc(U, 'automations', {});
+    db.putDoc(U, 'backups', []);
+    db.putDoc(U, 'saved', [living({ ...defaultRule(), sources: ['liked'], ...rule })]);
+    return fakeNet((url, init) => {
+      if (url.pathname !== '/v1/playlists/L/items') return undefined;
+      if ((init?.method ?? 'GET') === 'GET') return { status: readStatus, json: readStatus === 200 ? { items: ['p1', 'p2'].map((id) => ({ item: rawTrack(id, id, 'X') })), next: null } : {} };
+      return { json: { snapshot_id: 's' } };
+    });
+  };
+  const writes = (calls: { method: string }[]) => calls.filter((c) => c.method !== 'GET').length;
+
+  it('une recette qui ne trouve plus rien laisse la playlist intacte', async () => {
+    const calls = await setup({ addedWithinDays: 7 });
+    await sched.runJob(U, 'living', 'schedule', 'L');
+    expect(db.listRuns(U)[0]).toMatchObject({ kind: 'living', status: 'error' });
+    expect(writes(calls)).toBe(0);
+  });
+
+  it('sauvegarde le contenu réel avant une actualisation', async () => {
+    const calls = await setup({});
+    await sched.runJob(U, 'living', 'schedule', 'L');
+    expect(db.listRuns(U)[0]).toMatchObject({ kind: 'living', status: 'ok' });
+    expect(writes(calls)).toBeGreaterThan(0);
+    expect(db.getDoc<Backup[]>(U, 'backups')).toMatchObject([{ auto: true, playlists: [{ id: 'L', trackIds: ['p1', 'p2'] }] }]);
+  });
+
+  it('n’écrit rien si la sauvegarde préalable est impossible', async () => {
+    const calls = await setup({}, 403);
+    await sched.runJob(U, 'living', 'schedule', 'L');
+    expect(db.listRuns(U)[0].status).toBe('error');
+    expect(writes(calls)).toBe(0);
+  });
+});
+
+describe('historique', () => {
+  it('ne réécrit pas l’historique quand il n’y a rien de neuf', async () => {
+    const played_at = new Date().toISOString();
+    fakeNet((url) => (url.pathname === '/v1/me/player/recently-played' ? { json: { items: [{ played_at, track: rawTrack('rec', 'Rec', 'A') }] } } : undefined));
+    await sched.runJob(U, 'record', 'schedule');
+    const rev = db.docRevs(U).history;
+    expect(rev).toBeGreaterThan(0);
+    await sched.runJob(U, 'record', 'schedule');
+    await sched.runJob(U, 'record', 'schedule');
+    expect(db.docRevs(U).history).toBe(rev);
+  });
+
+  it('bilan du mois : une notification avec les chiffres, et rien sans écoute', async () => {
+    const { mergePlays, emptyHistory } = await import('../src/lib/history');
+    const now = new Date();
+    const last = new Date(now.getFullYear(), now.getMonth() - 1, 10, 12).getTime();
+    db.putDoc(U, 'history', mergePlays(emptyHistory(), Array.from({ length: 30 }, (_, i) => ({ ts: last + i * 300_000, ms: 200_000, id: 'x1', name: 'Tube', artist: 'Groupe', album: 'A', flags: 0 }))));
+    db.putDoc(U, 'automations', { notifications: { ntfyUrl: 'https://ntfy.example/s', discordUrl: '', webhookUrl: '', onReleases: true, onPlaylists: false, onFailures: true } });
+    const bodies: string[] = [];
+    fakeNet((url, init) => {
+      if (url.hostname !== 'ntfy.example') return undefined;
+      bodies.push(String(init?.body));
+      return { json: {} };
+    });
+    await sched.runJob(U, 'recap', 'schedule');
+    expect(db.listRuns(U)[0]).toMatchObject({ kind: 'recap', status: 'ok' });
+    expect(bodies.join()).toContain('Groupe');
+    const sent = bodies.length;
+    db.deleteDoc(U, 'history');
+    await sched.runJob(U, 'recap', 'schedule');
+    expect(db.listRuns(U)[0].status).toBe('ok');
+    expect(bodies).toHaveLength(sent);
+  });
+});
+
+describe('opérations et restauration', () => {
+  it('un like envoie l’opération, pas la bibliothèque', async () => {
+    seedLibrary();
+    const post = (body: unknown) => req('/api/library/op', { method: 'POST', body: JSON.stringify(body) });
+    const r = await post({ op: 'unlike', ids: ['t0'] });
+    expect(r.status).toBe(200);
+    const { before, rev } = await r.json();
+    expect(rev).toBe(before + 1);
+    expect(db.getDoc<{ tracks: Record<string, { likedAt?: string }> }>(U, 'library')!.tracks.t0?.likedAt).toBeUndefined();
+    expect((await post({ op: 'effacer', ids: [] })).status).toBe(400);
+    expect((await post({ op: 'like' })).status).toBe(400);
+    expect((await req('/api/library/op', { method: 'POST', body: '{}', csrf: false })).status).toBe(403);
+  });
+
+  it('restaure un export après avoir copié l’état actuel ; un autre compte doit être confirmé', async () => {
+    seedLibrary();
+    db.putDoc(U, 'saved', [{ spotifyId: 'avant', name: 'Avant' }]);
+    const exported = await (await req('/api/export')).text();
+    db.putDoc(U, 'saved', [{ spotifyId: 'apres', name: 'Après' }]);
+    const send = (body: string, q = '') => req(`/api/import${q}`, { method: 'POST', body });
+    expect((await send(exported)).status).toBe(200);
+    expect(db.getDoc<{ spotifyId: string }[]>(U, 'saved')!.map((s) => s.spotifyId)).toEqual(['avant', 'apres']);
+    expect(fs.readdirSync(path.join(dataDir, 'exports', U)).some((f) => f.startsWith('avant-restauration-'))).toBe(true);
+
+    const foreign = JSON.stringify({ ...JSON.parse(exported), user: 'carol' });
+    const refused = await send(foreign);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ otherUser: 'carol' });
+    expect((await send(foreign, '?force=1')).status).toBe(200);
+
+    const rev = db.docRevs(U).saved;
+    expect((await send('pas du json')).status).toBe(400);
+    expect((await send(JSON.stringify({ app: 'sillon', format: 1, docs: { saved: 'cassé' } }))).status).toBe(400);
+    expect(db.docRevs(U).saved).toBe(rev);
+  });
+});
+
+describe('connexion de six mois', () => {
+  it('prévient à deux semaines puis à trois jours, une fois chacune', async () => {
+    const { checkSession } = await import('./tasks');
+    const { authorizationExpiry } = await import('../src/lib/scopes');
+    db.putDoc(U, 'automations', { notifications: { ntfyUrl: 'https://ntfy.example/s', discordUrl: '', webhookUrl: '', onReleases: true, onPlaylists: false, onFailures: true } });
+    fakeNet((url) => (url.hostname === 'ntfy.example' ? { json: {} } : undefined));
+    const end = authorizationExpiry(db.getUser(U)!.authorized_at!).getTime();
+    const at = (days: number) => checkSession(U, end - days * 86_400_000);
+    expect(await at(30)).toBe(false);
+    expect(await at(13)).toBe(true);
+    expect(await at(12)).toBe(false);
+    expect(await at(2)).toBe(true);
+    expect(await at(1)).toBe(false);
   });
 });

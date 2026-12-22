@@ -1,7 +1,8 @@
 // Client Web API Spotify, aligné sur les règles « Development Mode » de 2026 :
 // - pas d'endpoints batch (GET /artists?ids=…), pas d'audio-features, pas de popularité ;
 // - playlists : /me/playlists (création) et /playlists/{id}/items (contenu) ;
-// - le contenu n'est lisible que pour les playlists possédées ou collaboratives.
+// - le contenu des playlists créées par d'autres utilisateurs est de nouveau lisible (décembre 2026),
+//   sauf celles de Spotify.
 import { chunk, fetchWithRetry, HttpError, throttledEach } from './http';
 import type { TimeRange } from './types';
 
@@ -19,6 +20,14 @@ export function setTokenSource(source: TokenSource) {
   tokenSource = source;
 }
 
+/** « dans 12 min », « dans 3 h » ; vide si Spotify ne dit rien. */
+function retryDelay(res: Response): string {
+  const s = Number(res.headers.get('Retry-After'));
+  if (!(s > 0)) return 'plus tard';
+  if (s < 90) return `dans ${Math.ceil(s)} s`;
+  return s < 5400 ? `dans ${Math.ceil(s / 60)} min` : `dans ${Math.ceil(s / 3600)} h`;
+}
+
 async function authHeaders(force = false): Promise<Record<string, string>> {
   return {
     Authorization: `Bearer ${await tokenSource(force)}`,
@@ -31,15 +40,20 @@ export async function api<T>(path: string, init: RequestInit = {}, signal?: Abor
   const res = await fetchWithRetry(
     url,
     { ...init, signal, headers: { ...(await authHeaders()), ...init.headers } },
-    { onUnauthorized: async () => ({ ...init, signal, headers: await authHeaders(true) }) },
+    { onUnauthorized: async () => ({ ...init, signal, headers: { ...(await authHeaders(true)), ...init.headers } }) },
   );
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
+    const raw = await res.text().catch(() => '');
     try {
-      const body = await res.json();
-      message = body?.error?.message || message;
+      message = JSON.parse(raw)?.error?.message || message;
     } catch {
-      /* corps vide */
+      /* corps vide ou pas en JSON */
+    }
+    if (res.status === 429) {
+      message = raw.includes('QUOTA_EXCEEDED')
+        ? `le quota de ton app développeur est épuisé (il est partagé par toutes tes apps Spotify). Rien à corriger : réessaie ${retryDelay(res)}.`
+        : `trop de requêtes, réessaie ${retryDelay(res)}.`;
     }
     if (res.status === 403 && /premium/i.test(message)) message = 'Cette action nécessite Spotify Premium.';
     else if (res.status === 403) message += ' — ton compte est-il bien ajouté aux utilisateurs de l’app (Dashboard > User Management) ?';
@@ -134,7 +148,8 @@ export interface RawPlaylist {
   id: string;
   name: string;
   collaborative: boolean;
-  owner: { id: string };
+  owner: { id: string; display_name?: string | null };
+  snapshot_id?: string;
   images?: { url: string }[] | null;
   items?: { total: number };
   /** Ancien nom du champ, gardé pour les apps en Extended Quota. */
@@ -152,9 +167,23 @@ export const getSavedTracks = (onPage?: (n: number, t?: number) => void, signal?
 export const getMyPlaylists = (signal?: AbortSignal) =>
   paginate<RawPlaylist | null>('/me/playlists?limit=50', undefined, signal);
 
+/** Titres likés à partir de `since` (inclus), et leur nombre total. null = trop de nouveautés, mieux vaut tout relire. */
+export async function getSavedTracksSince(since: string, signal?: AbortSignal, maxPages = 6) {
+  const rows: { added_at: string; track: RawTrack }[] = [];
+  for (let page = 0; page < maxPages; page++) {
+    const json = await api<Page<{ added_at: string; track: RawTrack }>>(`/me/tracks?limit=50&offset=${page * 50}`, {}, signal);
+    const items = json.items ?? [];
+    const fresh = items.filter((r) => r.added_at >= since);
+    rows.push(...fresh);
+    if (fresh.length < items.length || !json.next) return { rows, total: json.total };
+  }
+  return null;
+}
+
+/** Contenu brut d'une playlist : titres, mais aussi épisodes et fichiers locaux. */
 export async function getPlaylistTracks(id: string, signal?: AbortSignal): Promise<RawTrack[]> {
   const rows = await paginate<{ item?: RawTrack | null; track?: RawTrack | null }>(
-    `/playlists/${id}/items?limit=50&additional_types=track`,
+    `/playlists/${id}/items?limit=50&additional_types=track,episode`,
     undefined,
     signal,
   );
@@ -173,6 +202,9 @@ export interface PlaylistEntry {
   id?: string;
   name: string;
   artists: string;
+  /** Artiste principal et ISRC : reconnaître les autres versions d'un morceau absent de la bibliothèque. */
+  mainArtist?: string;
+  isrc?: string;
   image?: string;
   durationMs: number;
   kind: 'track' | 'episode' | 'local';
@@ -193,6 +225,8 @@ export async function getPlaylistEntries(id: string, signal?: AbortSignal): Prom
         id: kind === 'local' ? undefined : (t.id ?? undefined),
         name: t.name,
         artists: kind === 'episode' ? (t.show?.name ?? 'Podcast') : (t.artists ?? []).map((a) => a.name).join(', '),
+        mainArtist: kind === 'track' ? t.artists?.[0]?.name : undefined,
+        isrc: kind === 'track' ? t.external_ids?.isrc : undefined,
         image: [...images].sort((a, b) => ((a as { width?: number }).width ?? 0) - ((b as { width?: number }).width ?? 0))[0]?.url,
         durationMs: t.duration_ms,
         kind,
@@ -256,6 +290,17 @@ export async function saveToLibrary(uris: string[]) {
     await api(`/me/library?uris=${part.map(encodeURIComponent).join(',')}`, { method: 'PUT' });
   }
 }
+
+/** Retire des titres des likés, ou ne suit plus des artistes. */
+export async function removeFromLibrary(uris: string[]) {
+  for (const part of chunk(uris, 40)) {
+    await api(`/me/library?uris=${part.map(encodeURIComponent).join(',')}`, { method: 'DELETE' });
+  }
+}
+
+/** Remplace la pochette d'une playlist (JPEG en base64, 256 Ko maximum). */
+export const uploadPlaylistCover = (id: string, jpegBase64: string) =>
+  api(`/playlists/${id}/images`, { method: 'PUT', body: jpegBase64, headers: { 'Content-Type': 'image/jpeg' } });
 
 /** Lesquelles de ces URIs sont dans la bibliothèque (titres likés, artistes suivis…), dans l'ordre. */
 export async function libraryContains(uris: string[], signal?: AbortSignal): Promise<boolean[]> {

@@ -2,15 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { serverFriends } from '../lib/remote';
 import { blend, buildTasteCard, compatibility, familyLabel, parseTasteCard, type TasteCard } from '../lib/social';
 import { useStore } from '../store';
+import { download, slug } from './share';
 import { AsyncButton, BarChart } from './ui';
-
-function download(filename: string, blob: Blob) {
-  const url = URL.createObjectURL(blob);
-  Object.assign(document.createElement('a'), { href: url, download: filename }).click();
-  URL.revokeObjectURL(url);
-}
-
-const slug = (s: string) => s.toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
 /** Carte de goûts au format image (1080×1350, bon ratio pour les stories et les messageries). */
 async function renderCardImage(card: TasteCard): Promise<Blob> {

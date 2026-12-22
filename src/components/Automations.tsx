@@ -211,6 +211,21 @@ export default function AutomationsPage() {
           </p>
         </section>
 
+        <section className={a.recap.enabled ? 'panel auto on' : 'panel auto'}>
+          <header>
+            <label className="check auto-title">
+              <input type="checkbox" checked={a.recap.enabled} onChange={(e) => set((x) => ({ ...x, recap: { ...x.recap, enabled: e.target.checked } }))} />
+              <h3>Bilan du mois</h3>
+            </label>
+          </header>
+          <p className="muted small">
+            Temps d’écoute, artistes et titres du mois écoulé, en notification (et l’année entière en janvier). Le détail et l’image sont dans Stats ›
+            Écoutes › Rétro.
+          </p>
+          <SchedulePicker value={a.recap.schedule} onChange={(schedule) => set((x) => ({ ...x, recap: { ...x.recap, schedule } }))} />
+          <JobRow kind="recap" />
+        </section>
+
         <section className={a.backups.enabled ? 'panel auto on' : 'panel auto'}>
           <header>
             <label className="check auto-title">
@@ -286,8 +301,9 @@ function Notifications() {
           <input type="checkbox" checked={n.onPlaylists} onChange={(e) => setFlag('onPlaylists', e.target.checked)} /> Chaque playlist générée
         </label>
         <label className="check">
-          <input type="checkbox" checked={n.onFailures} onChange={(e) => setFlag('onFailures', e.target.checked)} /> Échecs de tâches (ex. accès Spotify révoqué)
+          <input type="checkbox" checked={n.onFailures} onChange={(e) => setFlag('onFailures', e.target.checked)} /> Échecs de tâches
         </label>
+        <span className="muted small">L’expiration de ta connexion Spotify (tous les six mois) est toujours signalée, deux semaines avant.</span>
       </div>
       <div className="row">
         <button className="primary small" disabled={!dirty} onClick={() => store.updateAutomations((x) => ({ ...x, notifications: { ...x.notifications, ...draft } }))}>

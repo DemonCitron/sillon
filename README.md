@@ -20,7 +20,8 @@ npm run dev          # http://127.0.0.1:5173
 
 Colle le Client ID à l'écran d'accueil, ou mets-le dans `.env` (voir `.env.example`).
 
-5. Optionnel mais conseillé : une [clé API Last.fm](https://www.last.fm/api/account/create) gratuite, à saisir dans Réglages. Elle rend l'enrichissement des genres environ 4× plus rapide.
+5. **Reconnexion tous les six mois** : depuis 2026, Spotify limite la durée d'une connexion. Sillon prévient deux semaines avant ; tes données ne bougent pas.
+6. Optionnel mais conseillé : une [clé API Last.fm](https://www.last.fm/api/account/create) gratuite, à saisir dans Réglages. Elle rend l'enrichissement des genres environ 4× plus rapide.
 
 ## Fonctionnalités
 
@@ -28,12 +29,16 @@ L'interface tient en cinq onglets, plus ⚙ (Réglages et, en mode serveur, Auto
 
 | Onglet | Ce qu'il fait |
 |---|---|
-| **Stats** | *Bibliothèque* : familles de genres, genres précis, moods, décennies, artistes les plus présents, profil sonore, likes par année, doublons probables ; chaque barre est cliquable et ouvre le Créateur pré-rempli. *Écoutes* : import de ton historique Spotify (export « streaming étendu »), puis stats sur n'importe quelle période (temps d'écoute réel, carte heure × jour, tops par minutes, séries, taux de skip, époques, obsessions, fidélité, humeur × moment, machine à remonter le temps, comparaison année par année). *Amis* : carte de goûts exportable, compatibilité détaillée, artistes à se faire découvrir, **Blend** à deux. |
-| **Créer** | *Idées* (ambiances détectées par clustering, moods, genres, époques, redécouvertes) et *Sur mesure*, le Créateur à règles : genre, mood, artistes, années, énergie, tempo, et avec l'historique importé nombre d'écoutes, dernière écoute, taux de skip, date de découverte ; durée maximale ; 16 ordres dont **Mix DJ**, **Arc d'énergie** et **par artiste**. Toutes les playlists créées sont **sans doublons** (une seule version de chaque morceau ; un live ou un remix reste distinct). Retirer un titre de l'aperçu le remplace et l'exclut des actualisations. |
-| **Mes playlists** | Les playlists créées par Sillon : **recettes** (« Actualiser » refait un tirage, tes retouches sont gardées ; « Modifier » rouvre la recette dans le Créateur et réécrit la même playlist Spotify) et **découvertes** (voir Découvrir). Chacune peut aussi être retouchée à la main, dupliquée, rendue à Spotify (« Ne plus gérer ») ou **supprimée** (après une sauvegarde, restaurable depuis Ranger). En mode serveur : plannings par playlist et playlists automatiques (Radar, Il y a un an, Top du mois). Enfin, **éditeur manuel** pour toutes tes playlists : glisser-déposer, ajout depuis ta bibliothèque ou Spotify, retrait, tri, doublons, nom et description, annulation. |
-| **Découvrir** | *Recommandations* à partir de tes écoutes récentes, de tes favoris, d'**un genre** (k-pop, shoegaze, afrobeats… : artistes du tag Last.fm, des playlists Deezer du genre et voisins de tes artistes déjà classés dedans), d'artistes précis ou d'une playlist à prolonger ; extraits 30 s ; tout ce que tu connais déjà est écarté. Le résultat devient une **playlist de découvertes vivante** : un titre que tu likes ou ranges dans une playlist y est remplacé par une nouvelle découverte, rien n'est jamais reproposé, et elle se renouvelle chaque semaine ou chaque mois (mode serveur). *Radar de sorties* de tes artistes. *À creuser* : artistes très écoutés mais absents de ta bibliothèque, albums à écouter en entier. |
+| **Stats** | *Bibliothèque* : familles de genres, genres précis, moods, décennies, artistes les plus présents, profil sonore, likes par année, doublons probables ; chaque barre est cliquable et ouvre le Créateur pré-rempli. *Écoutes* : import de ton historique Spotify (export « streaming étendu »), puis stats sur n'importe quelle période (temps d'écoute réel, carte heure × jour, tops par minutes, séries, taux de skip, époques, obsessions, fidélité, humeur × moment, machine à remonter le temps, comparaison année par année). *Rétro* : bilan d'une année ou d'un mois, avec image à partager et playlist. Import des scrobbles **Last.fm** (ceux que Spotify connaît déjà sont ignorés). *Amis* : carte de goûts exportable, compatibilité détaillée, artistes à se faire découvrir, **Blend** à deux. |
+| **Créer** | *Idées* (ambiances détectées par clustering, moods, genres, époques, redécouvertes) et *Sur mesure*, le Créateur à règles : genre, mood, artistes, années, énergie, tempo, et avec l'historique importé nombre d'écoutes, dernière écoute, taux de skip, date de découverte ; genres et moods **à exclure**, titres **de telle playlist** ou **absents de telle autre**, instrumental ; **étapes** (échauffement, effort, retour au calme…) ; durée maximale ; 16 ordres dont **Mix DJ**, **Arc d'énergie** et **par artiste**. Toutes les playlists créées sont **sans doublons** (une seule version de chaque morceau ; un live ou un remix reste distinct). Retirer un titre de l'aperçu le remplace et l'exclut des actualisations. |
+| **Mes playlists** | Les playlists créées par Sillon : **recettes** (« Actualiser » refait un tirage, tes retouches sont gardées ; « Modifier » rouvre la recette dans le Créateur et réécrit la même playlist Spotify) et **découvertes** (voir Découvrir). Chacune peut aussi être retouchée à la main, dupliquée, rendue à Spotify (« Ne plus gérer ») ou **supprimée** (après une sauvegarde, restaurable depuis Ranger). Son contenu est sauvegardé avant chaque actualisation, et une recette qui ne trouve plus rien laisse la playlist telle quelle. **Pochettes** dessinées par Sillon, à la demande ou à chaque création. En mode serveur : plannings par playlist et playlists automatiques (Radar, Il y a un an, Top du mois). Enfin, **éditeur manuel** pour toutes tes playlists : glisser-déposer, ajout depuis ta bibliothèque ou Spotify, retrait, tri, doublons, nom et description, annulation. |
+| **Découvrir** | *Recommandations* à partir de tes écoutes récentes, de tes favoris, d'**un genre** (k-pop, shoegaze, afrobeats… : artistes du tag Last.fm, des playlists Deezer du genre et voisins de tes artistes déjà classés dedans), d'artistes précis ou d'une playlist à prolonger ; extraits 30 s ; tout ce que tu connais déjà est écarté. Le résultat devient une **playlist de découvertes vivante** : un titre que tu likes ou ranges dans une playlist y est remplacé par une nouvelle découverte, rien n'est jamais reproposé, et elle se renouvelle chaque semaine ou chaque mois (mode serveur). Elle **apprend** de tes likes, retraits et skips, et se règle entre titres connus et confidentiels. *Playlists des autres* : ouvre une playlist suivie ou un lien, vois ce que tu connais déjà, pioche le reste ou prolonge-la. *Radar de sorties* de tes artistes. *À creuser* : artistes très écoutés mais absents de ta bibliothèque, albums à écouter en entier. |
 | **Ranger** | Titres de tes playlists non likés (like groupé). Trieur des likés sans playlist, avec suggestions et raccourcis clavier. Doublons dans une playlist (y compris les autres versions d'un même morceau), playlists qui se recouvrent, fusion, découpage par genre/décennie/mood, réordonnancement sur place. Artistes à suivre. Sauvegardes, différences et restauration. |
-| **Lecteur** | Pilote ton appareil Spotify actif (Premium) : lire une playlist générée sans la créer, file d'attente, suivant/précédent. |
+| **Lecteur** | Pilote ton appareil Spotify actif (Premium) : lire une playlist générée sans la créer, file d'attente, suivant/précédent, ❤ et ajout du titre en cours à une playlist. |
+
+Sillon s'installe comme une application (menu du navigateur › Installer, ou « Sur l'écran d'accueil »). Hors ligne, la version navigateur affiche les données déjà synchronisées.
+
+**Export complet** (Réglages) : toutes tes données dans un fichier JSON, à restaurer dans un autre navigateur ou sur un serveur Sillon. Il contient tes réglages, clés comprises : garde-le pour toi.
 
 ## Auto-hébergement (Docker)
 
@@ -46,8 +51,8 @@ Sillon peut tourner sur ton serveur. L'interface est la même, mais :
 | **Historique continu** | Tes écoutes sont relevées toutes les 30 min, sans onglet ouvert. Le worker Cloudflare devient inutile. |
 | **Synchro et enrichissement de nuit** | La bibliothèque se met à jour seule, et genres et moods se complètent en tâche de fond. |
 | **Tous tes appareils** | Données, réglages et playlists vivantes sont sur le serveur, donc les mêmes sur ton téléphone et ton ordinateur. Les modifications concurrentes ne s'écrasent pas. |
-| **Notifications** | Nouvelles sorties, playlists générées, échecs de tâche : via [ntfy](https://ntfy.sh) (appli mobile gratuite), Discord ou un webhook. |
-| **Sauvegardes** | Instantané quotidien des playlists et export JSON complet dans `/data/exports`, avec rétention. |
+| **Notifications** | Nouvelles sorties, playlists générées, bilan du mois, connexion Spotify bientôt expirée, échecs de tâche : via [ntfy](https://ntfy.sh) (appli mobile gratuite), Discord ou un webhook. |
+| **Sauvegardes** | Instantané quotidien des playlists et export JSON complet dans `/data/exports`, avec rétention. Un export se restaure depuis Réglages ; l'état d'avant est d'abord copié à côté. |
 | **Plusieurs comptes** | Jusqu'à 5 comptes Spotify (limite du mode dev). Leurs cartes de goûts se comparent directement, sans échange de fichiers. Voir « Ouvrir Sillon à tes proches ». |
 | **Journal** | Historique des tâches, prochaines exécutions, bouton « Lancer maintenant ». |
 
@@ -99,7 +104,7 @@ Tes proches n'ont **pas besoin de compte développeur**. Pour chacun, ajoute l'a
 - Tout est dans le volume `/data` : la base `sillon.db` (SQLite) et les exports `exports/<compte>/`. Sauvegarder ce volume suffit.
 - Les jetons Spotify ne quittent jamais le serveur, sauf les jetons d'accès courts dont l'interface a besoin. La session est un cookie `HttpOnly`, et les écritures exigent un en-tête anti-CSRF.
 - Le conteneur ne démarre en root que pour corriger les droits de `/data` (utile avec un dossier monté comme `./data:/data`). Il s'exécute ensuite en utilisateur non privilégié (`PUID`/`PGID`), sans aucune dépendance npm à l'exécution : le serveur est un seul fichier JS.
-- Si Spotify révoque l'accès d'un compte, ses tâches s'arrêtent et une notification d'échec est envoyée. Il suffit de se reconnecter.
+- La connexion Spotify d'un compte dure six mois. Une notification part deux semaines puis trois jours avant la fin ; si elle expire (ou si l'accès est révoqué), les tâches du compte s'arrêtent jusqu'à la reconnexion.
 
 ### Construire l'image soi-même
 
@@ -116,7 +121,7 @@ Sans auto-hébergement, l'API ne garde que tes 50 dernières écoutes. Le dossie
 
 ## Contraintes de l'API Spotify (2026) et contournements
 
-Depuis nov. 2024 et fév. 2026, les apps en *Development Mode* n'ont plus accès à :
+Depuis nov. 2024, avec de nouvelles règles tout au long de 2026, les apps en *Development Mode* n'ont plus accès à :
 
 | Supprimé | Contournement dans Sillon |
 |---|---|
@@ -127,7 +132,10 @@ Depuis nov. 2024 et fév. 2026, les apps en *Development Mode* n'ont plus accès
 | Popularité | Remplacée par un score d'*affinité* personnel : tops, écoutes récentes, présence dans tes playlists. |
 | `recommendations`, `related-artists`, `browse/new-releases` | Artistes similaires et titres phares via l'API publique **Deezer** (JSONP, sans clé), résolus sur Spotify par recherche. Le radar de sorties interroge chaque artiste. |
 | Historique au-delà de 50 écoutes | Import de l'export RGPD de Spotify + worker optionnel. |
-| Contenu des playlists des autres | Seules les playlists possédées ou collaboratives sont analysées. |
+| Playlists créées par Spotify | Illisibles. Celles des autres utilisateurs le sont de nouveau : Sillon les lit à la demande, sans les compter dans tes stats. |
+| Connexion sans limite de durée | Six mois au plus : la date est suivie, avec un rappel avant l'échéance. |
+
+Le quota d'appels est partagé entre toutes les apps d'un même compte développeur. Pour l'économiser, la synchro ne relit que les playlists modifiées et les nouveaux likes (relecture complète tous les 14 jours), et rien n'est réessayé une fois le quota épuisé.
 
 L'enrichissement est interruptible et reprend où il s'était arrêté. Les artistes les plus présents dans ta bibliothèque passent en premier.
 
@@ -148,9 +156,10 @@ Structure :
 
 ```
 src/lib/        logique pure : auth PKCE, client Spotify, sync, enrichissement, genres/moods,
-                indexation, générateur, ordonnancement, suggestions, stats, historique,
+                indexation, générateur, ordonnancement, suggestions, stats, historique, rétro, export,
                 recommandations (Deezer), radar, outils de rangement, social
 server/         serveur auto-hébergé : API, connexion Spotify, SQLite, planificateur, tâches
+public/         manifeste, icônes et service worker (application installable)
 worker/         worker Cloudflare optionnel d'enregistrement des écoutes (sans serveur)
 src/components/ écrans React
 src/store.tsx   état global + persistance IndexedDB

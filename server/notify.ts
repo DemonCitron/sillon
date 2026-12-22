@@ -3,7 +3,8 @@ import { withDefaults, type Automations } from '../src/lib/automations';
 import { config } from './config';
 import { getDoc } from './db';
 
-export type NotifyEvent = 'releases' | 'playlist' | 'failure' | 'test';
+/** `session` (connexion Spotify à renouveler) et `recap` partent toujours : le bilan a son propre interrupteur. */
+export type NotifyEvent = 'releases' | 'playlist' | 'failure' | 'session' | 'recap' | 'test';
 
 export async function notify(userId: string, event: NotifyEvent, title: string, message: string, url?: string): Promise<string[]> {
   const n = withDefaults(getDoc<Partial<Automations>>(userId, 'automations')).notifications;
@@ -27,7 +28,7 @@ export async function notify(userId: string, event: NotifyEvent, title: string, 
     const u = new URL(n.ntfyUrl);
     u.searchParams.set('title', title);
     u.searchParams.set('click', link);
-    u.searchParams.set('tags', event === 'failure' ? 'warning' : 'musical_note');
+    u.searchParams.set('tags', event === 'failure' || event === 'session' ? 'warning' : 'musical_note');
     await attempt('ntfy', () => fetch(u, { method: 'POST', body: message }));
   }
   if (n.discordUrl) {

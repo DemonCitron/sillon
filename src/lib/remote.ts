@@ -3,6 +3,7 @@
 import type { JobKind, JobRun } from './automations';
 import type { RawPlay } from './history';
 import { chunk } from './http';
+import type { LibraryOp } from './libraryOps';
 import { decode, encode } from './serialize';
 import type { TasteCard } from './social';
 
@@ -14,26 +15,40 @@ export interface ServerConfig {
   baseUrl: string;
   /** Contact de l'administrateur, affiché à un compte pas encore autorisé. */
   adminContact?: string;
-  user: { id: string; name: string; image: string | null; needsReauth: boolean } | null;
+  user: { id: string; name: string; image: string | null; needsReauth: boolean; authorizedAt?: string } | null;
 }
 
 let serverConfig: ServerConfig | null = null;
 export const isServerMode = () => serverConfig !== null;
 export const getServerConfig = () => serverConfig;
 
-/** Détecte le mode serveur (réponse JSON de /api/config), avec un délai court. */
+/** Cette adresse a déjà répondu en mode serveur, mais ne répond plus. */
+export class ServerUnreachable extends Error {}
+
+/**
+ * Détecte le mode serveur (réponse JSON de /api/config), avec un délai court.
+ * Sans réponse d'un serveur déjà vu ici (l'app installée s'ouvre hors ligne), on ne bascule pas en mode navigateur : il paraîtrait vide.
+ */
 export async function detectServer(): Promise<ServerConfig | null> {
+  const seen = `sillon.server:${import.meta.env.BASE_URL}`;
+  serverConfig = null;
+  let res: Response;
   try {
     const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 3000);
-    const res = await fetch(`${import.meta.env.BASE_URL}api/config`, { signal: ctrl.signal, credentials: 'same-origin' });
+    const t = setTimeout(() => ctrl.abort(), localStorage.getItem(seen) ? 10_000 : 3000);
+    res = await fetch(`${import.meta.env.BASE_URL}api/config`, { signal: ctrl.signal, credentials: 'same-origin' });
     clearTimeout(t);
-    if (!res.ok || !res.headers.get('content-type')?.includes('json')) return null;
-    const json = (await res.json()) as ServerConfig;
-    serverConfig = json.mode === 'server' ? json : null;
   } catch {
-    serverConfig = null;
+    if (localStorage.getItem(seen)) throw new ServerUnreachable();
+    return null;
   }
+  // Un proxy qui répond 502 à la place du serveur arrêté : même situation.
+  if (res.status >= 500 && localStorage.getItem(seen)) throw new ServerUnreachable();
+  const json = res.ok && res.headers.get('content-type')?.includes('json') ? ((await res.json().catch(() => null)) as ServerConfig | null) : null;
+  if (json?.mode === 'server') {
+    serverConfig = json;
+    localStorage.setItem(seen, '1');
+  } else localStorage.removeItem(seen);
   return serverConfig;
 }
 
@@ -46,6 +61,13 @@ export class ServerError extends Error {
   }
 }
 
+const reauthListeners = new Set<() => void>();
+/** Prévient quand le serveur signale que la connexion Spotify a expiré. Renvoie de quoi se désabonner. */
+export function onServerReauth(cb: () => void): () => void {
+  reauthListeners.add(cb);
+  return () => reauthListeners.delete(cb);
+}
+
 async function call(path: string, init: RequestInit = {}): Promise<Response> {
   const res = await fetch(`/api${path}`, {
     ...init,
@@ -54,6 +76,7 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
   });
   if (res.status === 401) {
     const body = await res.json().catch(() => ({}));
+    if (body.needsReauth) reauthListeners.forEach((cb) => cb());
     throw new ServerError(401, body.error ?? 'Session expirée, reconnecte-toi.');
   }
   return res;
@@ -102,6 +125,18 @@ export async function kvPut(key: string, value: unknown, rev?: number): Promise<
   if (res.status === 409) return { ok: false, rev: body.rev };
   if (!res.ok) throw new ServerError(res.status, body.error ?? `Écriture de « ${key} » impossible`);
   return { ok: true, rev: body.rev };
+}
+
+/** Applique une petite modification à la bibliothèque côté serveur. `before` : révision juste avant. */
+export const libraryOp = (op: LibraryOp) =>
+  json<{ before: number; rev: number }>('/library/op', { method: 'POST', body: JSON.stringify(op), headers: { 'Content-Type': 'application/json' } });
+
+/** Restaure un export complet ; `otherUser` si le fichier vient d'un autre compte (à confirmer avec `force`). */
+export async function restoreFull(text: string, force = false): Promise<{ restored: string; backup: string } | { otherUser: string }> {
+  const res = await call(`/import${force ? '?force=1' : ''}`, { method: 'POST', body: text, headers: { 'Content-Type': 'application/json' } });
+  const body = await res.json().catch(() => ({}));
+  if (res.ok || body.otherUser) return body;
+  throw new ServerError(res.status, body.error ?? `Serveur : ${res.status}`);
 }
 
 export const revs = () => json<Record<string, number>>('/revs');

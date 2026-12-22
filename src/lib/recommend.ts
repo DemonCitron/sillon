@@ -9,7 +9,7 @@ import { nameKey, type HistoryStore } from './history';
 import { computeHistoryStats } from './historyStats';
 import { isAbort, throttledEach } from './http';
 import * as sp from './spotify';
-import type { AudioFeatures, Library } from './types';
+import type { AudioFeatures, DiscoveryDepth, Library } from './types';
 
 export interface Seed {
   name: string;
@@ -34,6 +34,8 @@ export interface Candidate {
   dzId?: number;
   score: number;
   because: string[];
+  /** Nombre de fans Deezer, quand on le connaît. */
+  fans?: number;
 }
 
 interface CommonOptions {
@@ -51,6 +53,25 @@ export interface TrackOptions extends CommonOptions {
   knownIds: Set<string>;
   size: number;
   perArtist: number;
+  /** Tubes, équilibre (défaut) ou morceaux moins connus. */
+  depth?: DiscoveryDepth;
+}
+
+/** Coup de pouce selon la notoriété de l'artiste : les géants passent après quand on cherche des raretés, et inversement. */
+export function depthFactor(depth: DiscoveryDepth | undefined, fans: number | undefined): number {
+  if (!depth || depth === 'balanced' || fans === undefined) return 1;
+  // 0 = confidentiel (≤ 1 000 fans), 1 = immense (≥ 1 000 000).
+  const fame = Math.max(0, Math.min(1, (Math.log10(Math.max(fans, 1)) - 3) / 3));
+  return depth === 'deep' ? 1.3 - fame : 0.3 + fame;
+}
+
+/** Titres d'un artiste dans l'ordre où les proposer, à partir de son classement Deezer. */
+export function pickOrder<T>(top: T[], depth: DiscoveryDepth | undefined): T[] {
+  if (depth === 'popular') return top.slice(0, 5);
+  if (depth !== 'deep') return top.slice(0, 10);
+  // Moins connus : après les dix premiers, ou la seconde moitié d'une petite discographie.
+  const skip = Math.min(10, Math.floor(top.length / 2));
+  return top.slice(skip);
 }
 
 export interface RecoOptions extends TrackOptions {
@@ -130,7 +151,7 @@ export async function relatedCandidates(seeds: Seed[], opts: CommonOptions): Pro
           const key = normalizeName(r.name);
           if (seedNames.has(key)) return;
           if (opts.unknownArtistsOnly && opts.knownArtists.has(key)) return;
-          const c = candidates.get(key) ?? { name: r.name, dzId: r.id, score: 0, because: [] };
+          const c = candidates.get(key) ?? { name: r.name, dzId: r.id, score: 0, because: [], fans: r.nb_fan };
           // Un artiste déjà connu reste proposable (titres inconnus), mais passe après les découvertes.
           c.score += seed.weight * (1 - rank / 30) * (opts.knownArtists.has(key) ? 0.5 : 1);
           if (!c.because.includes(seed.name)) c.because.push(seed.name);
@@ -150,7 +171,7 @@ export async function relatedCandidates(seeds: Seed[], opts: CommonOptions): Pro
 /** Titres phares des meilleurs candidats (Deezer), inconnus de l'utilisateur, résolus sur Spotify. */
 export async function tracksFromCandidates(candidates: Candidate[], opts: TrackOptions): Promise<Recommendation[]> {
   const { signal } = opts;
-  const ranked = [...candidates].sort((a, b) => b.score - a.score);
+  const ranked = candidates.map((c) => ({ ...c, score: c.score * depthFactor(opts.depth, c.fans) })).sort((a, b) => b.score - a.score);
   const wanted = Math.ceil((opts.size / opts.perArtist) * 1.6);
   const picks: { t: dz.DzTrack; c: Candidate }[] = [];
   let done = 0;
@@ -161,7 +182,7 @@ export async function tracksFromCandidates(candidates: Candidate[], opts: TrackO
       try {
         const dzId = c.dzId ?? (await dz.findArtist(c.name, signal))?.id;
         if (!dzId) return;
-        const top = await dz.artistTop(dzId, 10, signal);
+        const top = pickOrder(await dz.artistTop(dzId, opts.depth === 'deep' ? 40 : 10, signal), opts.depth);
         let taken = 0;
         for (const t of top) {
           if (taken >= opts.perArtist) break;

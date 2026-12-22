@@ -4,12 +4,12 @@ import { computeStats } from '../lib/stats';
 import { trackUrl } from '../lib/spotify';
 import type { Mood, Rule } from '../lib/types';
 import { useStore } from '../store';
-import { BarChart, Columns } from './ui';
+import { AsyncButton, BarChart, Columns } from './ui';
 
 const pct = (v: number) => `${Math.round(v * 100)}%`;
 
 export default function Dashboard({ onOpenRule }: { onOpenRule: (r: Rule) => void }) {
-  const { library, index } = useStore();
+  const { library, index, unlikeTracks, say } = useStore();
   const stats = useMemo(() => computeStats(library!, index!), [library, index]);
   const open = (patch: Partial<Rule>) => onOpenRule({ ...defaultRule(), ...patch });
   const cov = index!.coverage;
@@ -89,9 +89,14 @@ export default function Dashboard({ onOpenRule }: { onOpenRule: (r: Rule) => voi
                 <strong>{g.tracks[0].track.name}</strong> <span className="muted">— {g.tracks[0].track.artists[0]?.name}</span>
                 <span className="dupe-versions">
                   {g.tracks.map((t) => (
-                    <a key={t.track.id} href={trackUrl(t.track.id)} target="_blank" rel="noreferrer" className="tag subtle">
-                      {t.track.album.name} ({t.year ?? '?'})
-                    </a>
+                    <span key={t.track.id} className="dupe-version">
+                      <a href={trackUrl(t.track.id)} target="_blank" rel="noreferrer" className="tag subtle">
+                        {t.track.album.name} ({t.year ?? '?'}){t.listen ? ` · ${t.listen.plays}×` : ''}
+                      </a>
+                      <AsyncButton onClick={() => unlikeTracks([t.track.id]).then(() => say(`« ${t.track.name} » (${t.track.album.name}) retiré de tes likés.`))} title="Retirer cette version de tes titres likés">
+                        Retirer le like
+                      </AsyncButton>
+                    </span>
                   ))}
                 </span>
               </li>

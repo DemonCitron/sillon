@@ -1,13 +1,9 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { login } from '../lib/auth';
+import { serverLogin } from '../lib/remote';
+import { download } from './share';
 import { AsyncButton } from './ui';
 import { useStore } from '../store';
-
-function download(filename: string, content: string, type: string) {
-  const url = URL.createObjectURL(new Blob([content], { type }));
-  const a = Object.assign(document.createElement('a'), { href: url, download: filename });
-  a.click();
-  URL.revokeObjectURL(url);
-}
 
 const csvCell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
 
@@ -18,6 +14,8 @@ export default function SettingsPage() {
   const [workerUrl, setWorkerUrl] = useState(store.settings.workerUrl);
   const [workerKey, setWorkerKey] = useState(store.settings.workerKey);
   const [confirmHistory, setConfirmHistory] = useState(false);
+
+  const reconnect = () => (store.server ? serverLogin() : void login().catch(store.report));
 
   const exportCsv = () => {
     if (!store.index) return;
@@ -37,7 +35,7 @@ export default function SettingsPage() {
       t.features?.danceability ?? '',
       t.features ? Math.round(t.features.tempo) : '',
     ]);
-    download('sillon-bibliotheque.csv', [header, ...rows].map((r) => r.map(csvCell).join(',')).join('\n'), 'text/csv;charset=utf-8');
+    download('sillon-bibliotheque.csv', new Blob([[header, ...rows].map((r) => r.map(csvCell).join(',')).join('\n')], { type: 'text/csv;charset=utf-8' }));
   };
 
   return (
@@ -72,6 +70,18 @@ export default function SettingsPage() {
           <input type="checkbox" checked={store.settings.publicByDefault} onChange={(e) => store.updateSettings({ publicByDefault: e.target.checked })} />
           Créer les playlists en public par défaut
         </label>
+        <label className="check">
+          <input type="checkbox" checked={!!store.settings.autoCover} onChange={(e) => store.updateSettings({ autoCover: e.target.checked })} />
+          Dessiner une pochette pour chaque playlist créée
+        </label>
+        {store.settings.autoCover && !store.canSetCover && (
+          <p className="warn small">
+            Il manque l’autorisation d’envoyer des images :{' '}
+            <button className="ghost small" onClick={reconnect}>
+              reconnecter Spotify
+            </button>
+          </p>
+        )}
         {!store.server && (
         <label className="field">
           <span>Actualiser automatiquement les playlists vivantes à l’ouverture de l’app</span>
@@ -92,11 +102,6 @@ export default function SettingsPage() {
             Sillon {store.server.version} auto-hébergé sur {new URL(store.server.baseUrl).host} · fuseau {store.server.timezone}. Tes données
             sont sur le serveur et synchronisées entre tous tes appareils ; les tâches planifiées sont dans ⚙ › Automatisations.
           </p>
-          <div className="row wrap">
-            <a className="button ghost" href="/api/export">
-              Télécharger un export complet
-            </a>
-          </div>
           <label className="check">
             <input type="checkbox" checked={!!store.settings.shareOnServer} onChange={(e) => store.updateSettings({ shareOnServer: e.target.checked })} />
             Partager ma carte de goûts avec les autres comptes de ce serveur (Stats › Amis)
@@ -127,6 +132,12 @@ export default function SettingsPage() {
             Récupérer les écoutes maintenant
           </AsyncButton>
         </div>
+        {store.workerError && (
+          <p className="error-text small">
+            Le worker n’enregistre plus tes écoutes : {store.workerError}. Si sa connexion Spotify a expiré (tous les six mois), rouvre{' '}
+            <code>{store.settings.workerUrl.replace(/\/$/, '')}/login?key=TA_CLE</code>.
+          </p>
+        )}
       </section>
       )}
 
@@ -181,17 +192,97 @@ export default function SettingsPage() {
         </div>
       </section>
 
+      <FullExportPanel />
+
+      <section className="panel">
+        <h3>Connexion Spotify</h3>
+        <p className="muted small">
+          Spotify limite chaque connexion à six mois.{' '}
+          {store.session.expired
+            ? 'La tienne a expiré.'
+            : store.session.daysLeft !== undefined
+              ? `La tienne est valable encore ${Math.max(0, store.session.daysLeft)} jour(s).`
+              : 'La date de la tienne n’est pas connue (connexion antérieure à cette version) : te reconnecter la remet à zéro.'}
+        </p>
+        <button className="ghost" onClick={reconnect}>
+          Reconnecter Spotify
+        </button>
+      </section>
+
       <section className="panel">
         <h3>À propos des données</h3>
         <ul className="small muted about">
           <li>Spotify (mode dev) : titres likés, playlists possédées/collaboratives, tops 3 périodes, 50 dernières écoutes, artistes suivis.</li>
           <li>Audio-features (énergie, tempo, tonalité…) : ReccoBeats, service tiers gratuit, qui ne connaît pas tous les titres.</li>
           <li>Genres : tags Last.fm ou MusicBrainz, regroupés en familles.</li>
-          <li>Les playlists suivies mais créées par d’autres ne sont pas lisibles via l’API depuis 2026.</li>
+          <li>Les playlists créées par d’autres se lisent à la demande (Découvrir › Playlists des autres), sauf celles de Spotify. Elles ne comptent pas dans tes stats.</li>
           <li>Recommandations : artistes similaires et extraits 30 s via l’API publique de Deezer, puis recherche du titre sur Spotify.</li>
           <li>Historique : tes exports Spotify (restent dans le navigateur), les 50 dernières écoutes à chaque synchro et le worker optionnel.</li>
         </ul>
       </section>
     </div>
+  );
+}
+
+/** Toutes les données du compte dans un fichier, et son import : sauvegarde, changement d'appareil, passage au serveur. */
+function FullExportPanel() {
+  const store = useStore();
+  const input = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+  const [other, setOther] = useState<{ text: string; user: string } | null>(null);
+
+  const restore = async (text: string, force = false) => {
+    setBusy(true);
+    setResult(null);
+    setOther(null);
+    try {
+      const r = await store.restoreFull(text, force);
+      if ('otherUser' in r) setOther({ text, user: r.otherUser });
+      else setResult(`Restauré : ${r.restored}.`);
+    } catch (e) {
+      store.report(e);
+    } finally {
+      setBusy(false);
+      if (input.current) input.current.value = '';
+    }
+  };
+
+  return (
+    <section className="panel">
+      <h3>Export complet</h3>
+      <p className="muted small">
+        Bibliothèque, historique, recettes, sauvegardes et réglages (clés comprises : garde ce fichier pour toi). Un export du navigateur s’importe sur un
+        serveur Sillon, et inversement. À la restauration, l’export fait foi, mais les écoutes, sauvegardes et playlists Sillon ajoutées depuis sont gardées.
+        {store.server && ' L’état actuel est d’abord copié dans /data/exports.'} Rien n’est modifié sur Spotify.
+      </p>
+      <div className="row wrap">
+        {store.server ? (
+          <a className="button ghost" href="/api/export">
+            Télécharger un export complet
+          </a>
+        ) : (
+          <AsyncButton className="ghost" onClick={async () => download(`sillon-export-${new Date().toISOString().slice(0, 10)}.json`, new Blob([await store.exportFull()], { type: 'application/json' }))}>
+            Télécharger un export complet
+          </AsyncButton>
+        )}
+        <button className="ghost" disabled={busy} onClick={() => input.current?.click()}>
+          {busy ? 'Restauration…' : 'Restaurer un export…'}
+        </button>
+        <input ref={input} type="file" accept=".json,application/json" hidden onChange={async (e) => e.target.files?.[0] && restore(await e.target.files[0].text())} />
+      </div>
+      {other && (
+        <div className="row wrap">
+          <span className="warn small">Cet export vient d’un autre compte Spotify (« {other.user} »).</span>
+          <button className="danger small" onClick={() => restore(other.text, true)}>
+            Restaurer quand même
+          </button>
+          <button className="ghost small" onClick={() => setOther(null)}>
+            Annuler
+          </button>
+        </div>
+      )}
+      {result && <p className="success small">{result}</p>}
+    </section>
   );
 }

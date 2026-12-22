@@ -467,3 +467,27 @@ tr.run.error td:last-child { color: var(--bad); }
 .genre-ideas { align-items: center; }
 .access-help { display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; text-align: left; }
 .access-help p { margin: 0; }
+
+/* ---------- Rétro, pochettes, étapes, actions du lecteur ---------- */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.pb-actions { display: flex; gap: 6px; align-items: center; }
+.pb-actions select { max-width: 180px; }
+.liked { color: var(--accent); }
+.recap { display: flex; flex-direction: column; gap: 14px; }
+.recap > header { margin-bottom: 0; }
+.recap h4 { margin-bottom: 6px; }
+.recap-facts { margin: 0; padding: 0 0 0 18px; display: flex; flex-direction: column; gap: 6px; }
+.dupe-version { display: inline-flex; align-items: center; gap: 4px; }
+.lastfm > summary { cursor: pointer; color: var(--text-2); padding-left: 0; }
+.rows.tall { max-height: 520px; overflow-y: auto; }
+.cover-picker { flex: 1 1 100%; display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--grid); padding-top: 12px; }
+.cover-picker p { margin: 0; }
+.covers { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 150px)); gap: 10px; }
+.cover { padding: 0; border: 2px solid transparent; border-radius: 10px; overflow: hidden; line-height: 0; }
+.cover canvas { width: 100%; height: auto; aspect-ratio: 1; }
+.cover.on { border-color: var(--accent); }
+.stages { display: flex; flex-direction: column; gap: 10px; }
+.stage { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--grid); border-radius: 8px; padding: 10px; }
+.stage .row { align-items: center; }
+.stage .row > input { min-width: 0; }
+.stage .row > input[type='number'] { flex: 0 0 68px; }

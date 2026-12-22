@@ -11,10 +11,11 @@ import { isAbort } from './http';
 import type { LibraryIndex } from './indexer';
 import { featureCentroid, knownSets, rankBySound, relatedCandidates, seedsFor, tracksFromCandidates, type Candidate, type Recommendation, type Seed } from './recommend';
 import * as sp from './spotify';
-import type { AudioFeatures, DiscoveryRecipe, FeatureStore, Library, SavedPlaylist } from './types';
+import type { AudioFeatures, DiscoveryEntry, DiscoveryRecipe, FeatureStore, Library, SavedPlaylist } from './types';
+import { FLAG_NO_DURATION, FLAG_SKIPPED } from './history';
 
 /** Ce qu'on cherche (sans l'état de la playlist). */
-export type DiscoveryQuery = Pick<DiscoveryRecipe, 'source' | 'genres' | 'artists' | 'playlistId' | 'unknownArtistsOnly'>;
+export type DiscoveryQuery = Pick<DiscoveryRecipe, 'source' | 'genres' | 'artists' | 'playlistId' | 'unknownArtistsOnly' | 'depth'> & { feedback?: DiscoveryRecipe['feedback'] };
 
 export interface DiscoveryContext {
   library: Library;
@@ -164,6 +165,66 @@ export async function genreCandidates(genres: string[], ctx: DiscoveryContext, k
   return [...merged.values()];
 }
 
+// ---------- Apprentissage ----------
+
+const LIMIT = 3;
+const clampFeedback = (v: number) => Math.max(-LIMIT, Math.min(LIMIT, Math.round(v * 100) / 100));
+
+/** Réaction à un titre proposé : l'artiste compte plein, les artistes de départ qui y ont mené un peu. */
+function react(feedback: Record<string, number>, e: DiscoveryEntry, delta: number) {
+  const bump = (name: string, by: number) => {
+    const k = normalizeName(name);
+    if (!k) return;
+    const v = clampFeedback((feedback[k] ?? 0) + by);
+    if (v) feedback[k] = v;
+    else delete feedback[k];
+  };
+  if (e.artist) bump(e.artist, delta);
+  for (const b of e.because ?? []) bump(b, delta * 0.3);
+}
+
+/** Écoutes et skips des titres proposés, d'après l'historique. */
+function listenedSignal(h: HistoryStore | null, ids: Set<string>): Map<string, number> {
+  const acc = new Map<string, { plays: number; info: number; skips: number }>();
+  if (h && ids.size) {
+    const wanted = h.tracks.map((t) => ids.has(t.key));
+    for (let i = 0; i < h.ts.length; i++) {
+      if (!wanted[h.track[i]]) continue;
+      const id = h.tracks[h.track[i]].key;
+      const e = acc.get(id) ?? { plays: 0, info: 0, skips: 0 };
+      const noInfo = (h.flags[i] & FLAG_NO_DURATION) !== 0;
+      if (noInfo || h.ms[i] >= 30_000) e.plays++;
+      if (!noInfo) e.info++;
+      if (h.flags[i] & FLAG_SKIPPED) e.skips++;
+      acc.set(id, e);
+    }
+  }
+  const out = new Map<string, number>();
+  for (const [id, e] of acc) {
+    if (e.info >= 2 && e.skips / e.info > 0.5) out.set(id, -0.5);
+    else if (e.plays >= 3) out.set(id, 0.5);
+  }
+  return out;
+}
+
+/** Applique ce qu'on a appris : favorise les pistes qui plaisent, écarte les artistes nettement rejetés. */
+export function applyFeedback(candidates: Candidate[], feedback: Record<string, number> | undefined): Candidate[] {
+  if (!feedback || !Object.keys(feedback).length) return candidates;
+  const of = (name: string) => feedback[normalizeName(name)] ?? 0;
+  return candidates
+    .filter((c) => of(c.name) > -2)
+    .map((c) => {
+      const seeds = c.because.length ? c.because.reduce((s, b) => s + of(b), 0) / c.because.length : 0;
+      return { ...c, score: c.score * Math.max(0.1, 1 + 0.35 * of(c.name) + 0.3 * seeds) };
+    });
+}
+
+/** Pistes préférées et écartées, pour l'afficher (« plus de…, moins de… »). */
+export function feedbackSummary(feedback: Record<string, number> | undefined): { more: string[]; less: string[] } {
+  const list = Object.entries(feedback ?? {}).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+  return { more: list.filter(([, v]) => v >= 0.9).map(([k]) => k), less: list.filter(([, v]) => v <= -0.9).map(([k]) => k) };
+}
+
 /** Cherche `size` découvertes pour une recette, en écartant tout ce qui est connu ou déjà proposé. */
 export async function findDiscoveries(
   q: DiscoveryQuery,
@@ -189,6 +250,7 @@ export async function findDiscoveries(
     if (!seeds.length) throw new Error('Pas assez de données pour choisir des artistes de départ.');
     candidates = await relatedCandidates(seeds, { knownArtists: known.artists, unknownArtistsOnly: q.unknownArtistsOnly, onProgress: ctx.onProgress, signal });
   }
+  candidates = applyFeedback(candidates, q.feedback);
   if (!candidates.length) throw new Error('Aucun artiste trouvé pour ce point de départ.');
 
   let recos = await tracksFromCandidates(candidates, {
@@ -198,6 +260,7 @@ export async function findDiscoveries(
     unknownArtistsOnly: q.unknownArtistsOnly,
     size: centroid ? Math.ceil(size * 1.5) : size,
     perArtist: 2,
+    depth: q.depth,
     onProgress: ctx.onProgress,
     signal,
   });
@@ -207,13 +270,16 @@ export async function findDiscoveries(
     await fetchAudioFeatures(recos.map((r) => r.spotify.id), f, (patch, p) => {
       Object.assign(f, patch);
       ctx.onProgress?.('Analyse du son', p.done, p.total);
-    }, signal);
+    }, signal).catch((e) => {
+      // Service d'analyse en panne : les découvertes trouvées restent bonnes, juste moins bien triées.
+      if (isAbort(e)) throw e;
+    });
     recos = rankBySound(recos.map((r) => ({ ...r, features: f[r.spotify.id] ?? undefined })), centroid).slice(0, size);
   }
   return recos;
 }
 
-const entryOf = (r: Recommendation) => ({ id: r.spotify.id, key: songKey(r.title, r.artist) });
+const entryOf = (r: Recommendation): DiscoveryEntry => ({ id: r.spotify.id, key: songKey(r.title, r.artist), artist: r.artist, ...(r.because.length ? { because: r.because } : {}) });
 
 /** Recette initiale d'une playlist de découvertes, à partir des titres trouvés. */
 export function newDiscoveryRecipe(q: DiscoveryQuery, size: number, recos: Recommendation[]): DiscoveryRecipe {
@@ -230,7 +296,7 @@ export function planDiscoveryUpdate(saved: SavedPlaylist, isKept: (id: string) =
   const excluded = new Set(saved.rule.excluded ?? []);
   const pinned = (saved.rule.pinned ?? []).filter((id) => !excluded.has(id));
   const pinnedSet = new Set(pinned);
-  const keep: { id: string; key: string }[] = pinned.map((id) => d.current.find((c) => c.id === id) ?? { id, key: '' });
+  const keep: DiscoveryEntry[] = pinned.map((id) => d.current.find((c) => c.id === id) ?? { id, key: '' });
   const removed: string[] = [];
   let kept = 0;
   for (const c of d.current) {
@@ -243,8 +309,28 @@ export function planDiscoveryUpdate(saved: SavedPlaylist, isKept: (id: string) =
   return { keep, removed, kept, missing: Math.max(0, d.size - keep.length) };
 }
 
+/**
+ * Retouches faites directement dans l'app Spotify : un titre disparu devient exclu, un titre ajouté devient épinglé.
+ * Si plus de la moitié a changé, c'est autre chose (playlist vidée, écriture interrompue) : on n'en déduit rien.
+ */
+export function manualChanges(current: DiscoveryEntry[], entries: sp.PlaylistEntry[]): { excluded: string[]; pinned: string[] } {
+  const ids = new Set(entries.map((e) => e.id));
+  // Spotify peut renvoyer un autre id pour le même morceau (version du pays) : on compare aussi titre et artiste.
+  const keys = new Set(entries.filter((e) => e.kind === 'track').map((e) => songKey(e.name, e.mainArtist ?? '')));
+  const missing = current.filter((c) => !ids.has(c.id) && !keys.has(c.key));
+  if (missing.length > current.length / 2) return { excluded: [], pinned: [] };
+  const known = new Set(current.map((c) => c.id));
+  const knownKeys = new Set(current.map((c) => c.key));
+  return {
+    excluded: missing.map((c) => c.id),
+    pinned: entries.filter((e) => e.kind === 'track' && e.id && !known.has(e.id) && !knownKeys.has(songKey(e.name, e.mainArtist ?? ''))).map((e) => e.id!),
+  };
+}
+
 export interface DiscoveryRefresh {
   discovery: DiscoveryRecipe;
+  /** Retouches relevées dans l'app Spotify, à ajouter à la recette. */
+  manual: { pinned: string[]; excluded: string[] };
   trackCount: number;
   updatedAt: string;
   removed: number;
@@ -261,14 +347,42 @@ export interface DiscoveryRefresh {
  */
 export async function refreshDiscovery(
   saved: SavedPlaylist,
-  ctx: DiscoveryContext & { managed: Set<string>; liked?: Set<string> },
+  ctx: DiscoveryContext & {
+    managed: Set<string>;
+    liked?: Set<string>;
+    /** Appelé juste avant l'écriture avec le contenu réel de la playlist, pour le sauvegarder. */
+    beforeWrite?: (uris: string[]) => unknown;
+  },
   mode: 'auto' | 'refresh' | 'renew',
 ): Promise<DiscoveryRefresh | null> {
-  const d = saved.discovery!;
+  let d = saved.discovery!;
   const lib = ctx.library;
   const isKept = (id: string) => !!ctx.liked?.has(id) || !!lib.tracks[id]?.likedAt || (lib.tracks[id]?.playlists ?? []).some((p) => !ctx.managed.has(p));
-  const plan = planDiscoveryUpdate(saved, isKept, mode === 'renew' ? 'renew' : 'purge');
-  if (mode === 'auto' && !plan.removed.length) return null;
+  const planMode = mode === 'renew' ? 'renew' : 'purge';
+  if (mode === 'auto' && !planDiscoveryUpdate(saved, isKept, planMode).removed.length) return null;
+
+  // Contenu réel : ce qui a été retiré ou ajouté dans l'app Spotify compte autant qu'une retouche dans Sillon.
+  const entries = await sp.getPlaylistEntries(saved.spotifyId, ctx.signal);
+  const changes = manualChanges(d.current, entries);
+  const manual = { pinned: changes.pinned, excluded: changes.excluded.filter((id) => !isKept(id)) };
+  const rule = {
+    ...saved.rule,
+    pinned: [...new Set([...(saved.rule.pinned ?? []), ...manual.pinned])].filter((id) => !manual.excluded.includes(id)),
+    excluded: [...new Set([...(saved.rule.excluded ?? []), ...manual.excluded])],
+  };
+  const plan = planDiscoveryUpdate({ ...saved, rule }, isKept, planMode);
+
+  // Ce qui part a été jugé : liké ou rangé, retiré, réécouté ou skippé.
+  const feedback = { ...d.feedback };
+  const leaving = new Set(plan.removed);
+  const banned = new Set(rule.excluded);
+  const heard = listenedSignal(ctx.history, leaving);
+  for (const c of d.current) {
+    if (!leaving.has(c.id)) continue;
+    const delta = banned.has(c.id) ? -1 : isKept(c.id) ? 1 : (heard.get(c.id) ?? 0);
+    if (delta) react(feedback, c, delta);
+  }
+  d = { ...d, feedback };
 
   let recos: Recommendation[] = [];
   if (plan.missing > 0) {
@@ -285,6 +399,8 @@ export async function refreshDiscovery(
   }
   const added = recos.map(entryOf);
   const current = [...plan.keep, ...added];
+  if (!current.length) throw new Error('Aucune découverte à mettre à la place : la playlist est laissée telle quelle.');
+  await ctx.beforeWrite?.(entries.map((e) => e.uri));
   await sp.setPlaylistItems(saved.spotifyId, current.map((c) => `spotify:track:${c.id}`));
   return {
     discovery: {
@@ -294,10 +410,29 @@ export async function refreshDiscovery(
       proposedNames: [...added.map((c) => c.key), ...d.proposedNames].slice(0, MAX_PROPOSED),
       kept: (d.kept ?? 0) + plan.kept,
     },
+    manual,
     trackCount: current.length,
     updatedAt: new Date().toISOString(),
     removed: plan.removed.length,
     added: added.length,
+  };
+}
+
+/**
+ * Reporte une mise à jour sur la playlist enregistrée. La recette (source, taille) a pu être modifiée pendant
+ * la recherche : on ne reprend que l'état et les retouches relevées.
+ */
+export function applyRefresh(s: SavedPlaylist, r: DiscoveryRefresh): SavedPlaylist {
+  if (!s.discovery) return s;
+  const { current, proposed, proposedNames, kept, feedback } = r.discovery;
+  const excluded = new Set([...(s.rule.excluded ?? []), ...r.manual.excluded]);
+  const pinned = [...new Set([...(s.rule.pinned ?? []), ...r.manual.pinned])].filter((id) => !excluded.has(id));
+  return {
+    ...s,
+    rule: { ...s.rule, pinned, excluded: [...excluded] },
+    discovery: { ...s.discovery, current, proposed, proposedNames, kept, feedback },
+    trackCount: r.trackCount,
+    updatedAt: r.updatedAt,
   };
 }
 

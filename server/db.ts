@@ -75,6 +75,14 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS job_runs_user ON job_runs(user_id, id DESC);
 `);
 
+// Date de la dernière connexion : l'autorisation Spotify expire six mois plus tard.
+if (!(db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).some((c) => c.name === 'authorized_at')) {
+  db.exec(`
+    ALTER TABLE users ADD COLUMN authorized_at TEXT;
+    UPDATE users SET authorized_at = COALESCE((SELECT MAX(created_at) FROM sessions WHERE user_id = users.id), created_at);
+  `);
+}
+
 // Une exécution interrompue par un redémarrage ne doit pas rester « en cours ».
 db.prepare(`UPDATE job_runs SET status = 'error', message = 'Interrompue (redémarrage du serveur)', finished_at = ? WHERE status = 'running'`).run(
   new Date().toISOString(),
@@ -102,19 +110,21 @@ export interface UserRow {
   needs_reauth: number;
   created_at: string;
   last_seen_at: string | null;
+  authorized_at: string | null;
 }
 
 export const getUser = (id: string) => db.prepare('SELECT * FROM users WHERE id = ?').get(id) as UserRow | undefined;
 export const listUsers = () => db.prepare('SELECT * FROM users ORDER BY created_at').all() as unknown as UserRow[];
 
 export function upsertUser(u: { id: string; name: string; image?: string; refreshToken: string; accessToken: string; expiresAt: number; scope?: string }) {
+  const now = new Date().toISOString();
   db.prepare(
-    `INSERT INTO users (id, name, image, refresh_token, access_token, expires_at, scope, needs_reauth, created_at, last_seen_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+    `INSERT INTO users (id, name, image, refresh_token, access_token, expires_at, scope, needs_reauth, created_at, last_seen_at, authorized_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET name = excluded.name, image = excluded.image, refresh_token = excluded.refresh_token,
        access_token = excluded.access_token, expires_at = excluded.expires_at, scope = excluded.scope, needs_reauth = 0,
-       last_seen_at = excluded.last_seen_at`,
-  ).run(u.id, u.name, u.image ?? null, u.refreshToken, u.accessToken, u.expiresAt, u.scope ?? null, new Date().toISOString(), new Date().toISOString());
+       last_seen_at = excluded.last_seen_at, authorized_at = excluded.authorized_at`,
+  ).run(u.id, u.name, u.image ?? null, u.refreshToken, u.accessToken, u.expiresAt, u.scope ?? null, now, now, now);
 }
 
 export function saveTokens(id: string, t: { accessToken: string; expiresAt: number; refreshToken?: string; scope?: string }) {
@@ -189,10 +199,14 @@ export function putDocRaw(userId: string, key: string, value: string, expectedRe
 
 export const putDoc = (userId: string, key: string, value: unknown) => putDocRaw(userId, key, encode(value));
 
-/** Lecture-modification-écriture synchrone (atomique : aucune autre tâche ne s'intercale). */
+/**
+ * Lecture-modification-écriture synchrone (atomique : aucune autre tâche ne s'intercale).
+ * Si `fn` renvoie la valeur reçue, rien n'est écrit : les autres appareils n'ont rien à recharger.
+ */
 export function updateDoc<T>(userId: string, key: string, fn: (current: T | undefined) => T): T {
-  const next = fn(getDoc<T>(userId, key));
-  putDoc(userId, key, next);
+  const current = getDoc<T>(userId, key);
+  const next = fn(current);
+  if (next !== current) putDoc(userId, key, next);
   return next;
 }
 

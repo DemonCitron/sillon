@@ -42,6 +42,10 @@ export interface PlaylistMeta {
   collaborative: boolean;
   trackCount: number;
   image?: string;
+  /** Nom du propriétaire, pour les playlists des autres. */
+  ownerName?: string;
+  /** Version du contenu au dernier téléchargement : inchangée, la synchro ne le relit pas. */
+  snapshotId?: string;
   /** false si la playlist a été ignorée (pas à toi, ou créée par Sillon). */
   synced: boolean;
 }
@@ -59,7 +63,13 @@ export interface Library {
   playlists: PlaylistMeta[];
   /** Contenu ordonné de chaque playlist synchronisée (ids de titres, doublons compris). */
   playlistItems?: Record<string, string[]>;
+  /** Contenu complet (URIs) des seules playlists qui contiennent autre chose que des titres : épisodes, fichiers locaux. */
+  playlistUris?: Record<string, string[]>;
   syncedAt: string;
+  /** Titres likés vus à la dernière synchro : permet de ne relire que les nouveaux. */
+  likes?: { total: number; newest: string };
+  /** Dernière synchro complète (sans réutiliser le contenu précédent). */
+  fullSyncedAt?: string;
 }
 
 export interface AudioFeatures {
@@ -120,12 +130,29 @@ export type SortMode =
 
 export type Range = [number, number];
 
+/** Étape d'une playlist en plusieurs temps (échauffement, effort, retour au calme…). */
+export interface Stage {
+  label: string;
+  minutes: number;
+  energy?: Range;
+  tempo?: Range;
+  /** Évolution de l'énergie pendant l'étape. */
+  flow: 'up' | 'down' | 'mix';
+}
+
 export interface Rule {
   families: string[];
   genres: string[];
   moods: Mood[];
   artistsInclude: string[];
   artistsExclude: string[];
+  familiesExclude?: string[];
+  genresExclude?: string[];
+  moodsExclude?: Mood[];
+  /** Uniquement les titres d'au moins une de ces playlists. */
+  playlistsInclude?: string[];
+  /** Jamais un morceau présent dans une de ces playlists (autres versions comprises). */
+  playlistsExclude?: string[];
   /** Vide = toutes les sources. */
   sources: Source[];
   yearMin?: number;
@@ -138,6 +165,7 @@ export interface Rule {
   valence?: Range;
   danceability?: Range;
   acousticness?: Range;
+  instrumentalness?: Range;
   tempo?: Range;
   maxDurationMin?: number;
   explicit: 'any' | 'exclude' | 'only';
@@ -166,10 +194,23 @@ export interface Rule {
   /** Garde les différentes versions d'un même morceau (remaster, single / album…) ; dédoublonné sinon. */
   keepVersions?: boolean;
   sort: SortMode;
+  /** Playlist en étapes : chacune a sa durée et son énergie (remplace nombre de titres, durée max et ordre). */
+  stages?: Stage[];
   seed: number;
 }
 
 export type DiscoverySource = 'recent' | 'alltime' | 'genre' | 'artists' | 'playlist';
+
+/** Titres phares des artistes trouvés, équilibre, ou morceaux moins connus. */
+export type DiscoveryDepth = 'popular' | 'balanced' | 'deep';
+
+export interface DiscoveryEntry {
+  id: string;
+  key: string;
+  artist?: string;
+  /** Artistes de départ qui ont mené à ce titre. */
+  because?: string[];
+}
 
 /** Recette d'une playlist de découvertes : ce qu'on cherche, et ce qui a déjà été proposé. */
 export interface DiscoveryRecipe {
@@ -182,8 +223,11 @@ export interface DiscoveryRecipe {
   playlistId?: string;
   size: number;
   unknownArtistsOnly: boolean;
+  depth?: DiscoveryDepth;
+  /** Ce que tes réactions ont appris : artiste (nom normalisé) → de −3 (retiré, skippé) à +3 (liké, réécouté). */
+  feedback?: Record<string, number>;
   /** Titres actuellement dans la playlist (id Spotify + songKey). */
-  current: { id: string; key: string }[];
+  current: DiscoveryEntry[];
   /** Tout ce qui a déjà été proposé (ids, songKeys) : jamais reproposé. */
   proposed: string[];
   proposedNames: string[];
@@ -222,6 +266,10 @@ export interface Settings {
   autoRefreshDays: number;
   /** Mode serveur : partager sa carte de goûts avec les autres comptes du serveur. */
   shareOnServer?: boolean;
+  /** Pseudo Last.fm, pour importer les scrobbles. */
+  lastfmUser?: string;
+  /** Pose une pochette Sillon sur chaque playlist créée. */
+  autoCover?: boolean;
 }
 
 export interface PlaylistBackup {
@@ -229,5 +277,15 @@ export interface PlaylistBackup {
   createdAt: string;
   /** Contexte de la sauvegarde (ex. « avant modification de X »). */
   label?: string;
-  playlists: { id: string; name: string; trackIds: string[] }[];
+  /** Prise avant une actualisation automatique : conservée à part, pour ne pas chasser les sauvegardes complètes. */
+  auto?: boolean;
+  playlists: BackupPlaylist[];
+}
+
+export interface BackupPlaylist {
+  id: string;
+  name: string;
+  trackIds: string[];
+  /** Contenu complet, dans l'ordre, quand il n'y a pas que des titres (épisodes, fichiers locaux). */
+  uris?: string[];
 }

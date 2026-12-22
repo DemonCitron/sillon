@@ -5,7 +5,7 @@ import { MOOD_BY_ID } from '../lib/moods';
 import { sortTracks } from '../lib/ordering';
 import { artistUrl, playlistUrl, trackUrl } from '../lib/spotify';
 import {
-  dedupePlaylist,
+  dedupeEntries,
   diffWithBackup,
   followSuggestions,
   inPlaylistsNotLiked,
@@ -13,6 +13,7 @@ import {
   mergePlaylists,
   playlistHealth,
   playlistOverlaps,
+  reorderEntries,
   splitBy,
 } from '../lib/tools';
 import type { Library, SortMode } from '../lib/types';
@@ -279,7 +280,7 @@ function Health() {
                 subtitle={`${h.size} titres dont ${h.duplicates} en double${h.versions ? ` (${h.versions === h.duplicates ? 'toutes' : `dont ${h.versions}`} : autre version d’un même morceau)` : ''}`}
                 href={playlistUrl(h.id)}
               >
-                <AsyncButton onClick={() => store.rewritePlaylist(h.id, dedupePlaylist(lib, lib.playlistItems![h.id]), `« ${h.name} » dédoublonnée`)}>Dédoublonner</AsyncButton>
+                <AsyncButton onClick={() => store.rewritePlaylist(h.id, (entries) => dedupeEntries(entries, lib), `« ${h.name} » dédoublonnée`)}>Dédoublonner</AsyncButton>
               </TrackRow>
             ))}
           </ul>
@@ -383,7 +384,12 @@ function Health() {
           <AsyncButton
             className="primary small"
             disabled={!sortId}
-            onClick={() => store.rewritePlaylist(sortId, sortTracks(dedupeTracks(tracksOf(sortId)), sortMode, Date.now()).map((t) => t.track.id), `« ${nameOf(sortId)} » réordonnée`)}
+            onClick={() => store.rewritePlaylist(
+                sortId,
+                (entries) =>
+                  reorderEntries(entries, (ids) =>
+                    sortTracks(ids.map((id) => index.byId.get(id)).filter((t): t is EnrichedTrack => !!t), sortMode, Date.now()).map((t) => t.track.id),
+                  ), `« ${nameOf(sortId)} » réordonnée`)}
           >
             Réordonner
           </AsyncButton>
@@ -453,8 +459,9 @@ function Backups() {
         </AsyncButton>
       </header>
       <p className="muted small">
-        Une sauvegarde est prise à chaque synchro (si quelque chose a changé) et avant chaque modification faite par Sillon.
-        Les {store.backups.length} dernières sont gardées localement.
+        Une sauvegarde est prise à chaque synchro (si quelque chose a changé) et avant chaque modification faite par Sillon, à partir du contenu
+        réel de la playlist. {store.server ? `Les ${store.automations.backups.keep} dernières` : 'Les 15 dernières'} sont gardées, plus 3 par playlist
+        actualisée automatiquement.
       </p>
       {store.backups.length === 0 ? (
         <p className="muted">Aucune sauvegarde pour l’instant.</p>

@@ -14,9 +14,10 @@ import {
 } from '../lib/historyStats';
 import { trackUrl } from '../lib/spotify';
 import { useStore } from '../store';
+import RecapView from './Recap';
 import { AsyncButton, BarChart, Columns, Heatmap, SubTabs, TrackRow } from './ui';
 
-type View = 'overview' | 'habits' | 'time';
+type View = 'overview' | 'recap' | 'habits' | 'time';
 const MONTHS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
 
 const hours = (ms: number) => Math.round(ms / 3_600_000).toLocaleString('fr-FR');
@@ -98,12 +99,35 @@ function ImportPanel({ first }: { first?: boolean }) {
         <span className="muted small">ou glisse-les ici · les doublons sont ignorés</span>
       </div>
       {result && <p className="success small">{result}</p>}
+      <LastfmImport />
     </section>
   );
 }
 
+function LastfmImport() {
+  const store = useStore();
+  const [user, setUser] = useState(store.settings.lastfmUser ?? '');
+  const hasKey = !!store.settings.lastfmKey || !!store.server?.lastfm;
+  return (
+    <details className="lastfm">
+      <summary className="small">Importer mes scrobbles Last.fm</summary>
+      <p className="muted small">
+        Pour retrouver tes écoutes d’avant Spotify ou d’autres apps. Celles que Spotify connaît déjà sont ignorées. Last.fm ne dit ni la durée écoutée ni
+        les skips : la durée du titre est comptée en entier.
+      </p>
+      {!hasKey && <p className="warn small">Il faut d’abord une clé API Last.fm gratuite (Réglages › Source des genres).</p>}
+      <div className="row wrap">
+        <input value={user} onChange={(e) => setUser(e.target.value.trim())} onBlur={() => store.updateSettings({ lastfmUser: user })} placeholder="Pseudo Last.fm" aria-label="Pseudo Last.fm" spellCheck={false} />
+        <AsyncButton disabled={!hasKey || !store.settings.lastfmUser || store.settings.lastfmUser !== user || !!store.task} onClick={store.importLastfm}>
+          Importer
+        </AsyncButton>
+      </div>
+    </details>
+  );
+}
+
 function HistoryView({ h }: { h: HistoryStore }) {
-  const { library, features } = useStore();
+  const { library, features, unlikeTracks, say } = useStore();
   const periods = useMemo(() => availablePeriods(h), [h]);
   const [periodId, setPeriodId] = useState('12m');
   const period = periods.find((p) => p.id === periodId) ?? periods[0];
@@ -133,6 +157,7 @@ function HistoryView({ h }: { h: HistoryStore }) {
       <SubTabs
         tabs={[
           { id: 'overview', label: 'Vue d’ensemble' },
+          { id: 'recap', label: 'Rétro' },
           { id: 'habits', label: 'Habitudes' },
           { id: 'time', label: 'Remonter le temps' },
         ]}
@@ -179,6 +204,8 @@ function HistoryView({ h }: { h: HistoryStore }) {
         </>
       )}
 
+      {view === 'recap' && <RecapView h={h} />}
+
       {view === 'habits' && (
         <>
           <div className="grid">
@@ -215,7 +242,13 @@ function HistoryView({ h }: { h: HistoryStore }) {
                   {stats.skippedTracks.slice(0, 15).map((r) => {
                     const t = h.tracks[r.key as number];
                     return (
-                      <TrackRow key={t.key} image={imageOf(t.key)} title={t.name} subtitle={t.artist} href={t.key.startsWith('n:') ? undefined : trackUrl(t.key)} meta={<>{likedIds.has(t.key) && <span className="tag">liké</span>} {Math.round(r.rate * 100)}% skip · {r.plays}×</>} />
+                      <TrackRow key={t.key} image={imageOf(t.key)} title={t.name} subtitle={t.artist} href={t.key.startsWith('n:') ? undefined : trackUrl(t.key)} meta={`${Math.round(r.rate * 100)}% skip · ${r.plays}×`}>
+                        {likedIds.has(t.key) && (
+                          <AsyncButton onClick={() => unlikeTracks([t.key]).then(() => say(`« ${t.name} » retiré de tes likés.`))} title="Retirer de tes titres likés">
+                            Retirer le like
+                          </AsyncButton>
+                        )}
+                      </TrackRow>
                     );
                   })}
                 </ul>

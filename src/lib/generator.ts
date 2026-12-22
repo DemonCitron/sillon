@@ -3,7 +3,7 @@ import { FAMILY_BY_ID } from './genres';
 import type { EnrichedTrack, LibraryIndex } from './indexer';
 import { MOOD_BY_ID } from './moods';
 import { priorityOrder, SELECTING_SORTS, sortTracks, SORT_LABELS } from './ordering';
-import type { AudioFeatures, Range, Rule, SavedPlaylist } from './types';
+import type { AudioFeatures, Range, Rule, SavedPlaylist, Stage } from './types';
 
 export const defaultRule = (): Rule => ({
   families: [],
@@ -20,10 +20,10 @@ export const defaultRule = (): Rule => ({
 });
 
 const DAY = 86_400_000;
-const FEATURE_KEYS = ['energy', 'valence', 'danceability', 'acousticness', 'tempo'] as const;
+const FEATURE_KEYS = ['energy', 'valence', 'danceability', 'acousticness', 'instrumentalness', 'tempo'] as const;
 
 export function usesFeatures(rule: Rule): boolean {
-  return FEATURE_KEYS.some((k) => rule[k]) || rule.sort === 'harmonic' || rule.sort === 'energy_arc';
+  return FEATURE_KEYS.some((k) => rule[k]) || rule.sort === 'harmonic' || rule.sort === 'energy_arc' || !!rule.stages?.length;
 }
 
 const inRange = (v: number, r?: Range) => !r || (v >= r[0] && v <= r[1]);
@@ -44,6 +44,11 @@ export function filterTracks(index: LibraryIndex, rule: Rule, pool?: Set<string>
   const include = new Set(rule.artistsInclude);
   const exclude = new Set(rule.artistsExclude);
   const historyFilter = usesHistory(rule);
+  const inPlaylists = new Set(rule.playlistsInclude);
+  // Un morceau de la playlist à éviter l'est sous toutes ses versions (single, album, remaster…).
+  const outPlaylists = new Set(rule.playlistsExclude);
+  const avoided = new SongSet();
+  if (outPlaylists.size) for (const t of index.tracks) if (t.track.playlists.some((p) => outPlaylists.has(p))) avoided.add(trackRef(t.track));
   let missingFeatures = 0;
 
   const matched = index.tracks.filter((t) => {
@@ -55,6 +60,11 @@ export function filterTracks(index: LibraryIndex, rule: Rule, pool?: Set<string>
     if (rule.families.length && !rule.families.some((f) => t.families.includes(f))) return false;
     if (rule.genres.length && !rule.genres.some((g) => t.genres.includes(g))) return false;
     if (rule.moods.length && !rule.moods.some((m) => t.moods.includes(m))) return false;
+    if (rule.familiesExclude?.some((f) => t.families.includes(f))) return false;
+    if (rule.genresExclude?.some((g) => t.genres.includes(g))) return false;
+    if (rule.moodsExclude?.some((m) => t.moods.includes(m))) return false;
+    if (inPlaylists.size && !tr.playlists.some((p) => inPlaylists.has(p))) return false;
+    if (outPlaylists.size && avoided.has(trackRef(tr))) return false;
     if (rule.yearMin && (!t.year || t.year < rule.yearMin)) return false;
     if (rule.yearMax && (!t.year || t.year > rule.yearMax)) return false;
     if (rule.addedWithinDays || rule.addedBeforeDays) {
@@ -121,6 +131,76 @@ export interface GeneratedPlaylist {
   missingFeatures: number;
   /** Autres versions d'un morceau déjà présent, écartées. */
   duplicatesRemoved: number;
+  /** Playlist en étapes : ce que chacune contient vraiment. */
+  stages?: { label: string; count: number; minutes: number; wanted: number }[];
+}
+
+// ---------- Playlists en étapes ----------
+
+export const STAGE_PRESETS: { label: string; stages: Stage[] }[] = [
+  {
+    label: '🏋️ Séance de sport',
+    stages: [
+      { label: 'Échauffement', minutes: 10, energy: [0.4, 0.75], flow: 'up' },
+      { label: 'Effort', minutes: 35, energy: [0.75, 1], flow: 'mix' },
+      { label: 'Retour au calme', minutes: 10, energy: [0, 0.5], flow: 'down' },
+    ],
+  },
+  {
+    label: '⏱️ Fractionné',
+    stages: [
+      { label: 'Échauffement', minutes: 10, energy: [0.4, 0.75], flow: 'up' },
+      { label: 'Vite 1', minutes: 8, energy: [0.8, 1], tempo: [140, 200], flow: 'mix' },
+      { label: 'Récupération', minutes: 4, energy: [0.2, 0.55], flow: 'mix' },
+      { label: 'Vite 2', minutes: 8, energy: [0.8, 1], tempo: [140, 200], flow: 'mix' },
+      { label: 'Retour au calme', minutes: 8, energy: [0, 0.5], flow: 'down' },
+    ],
+  },
+  {
+    label: '🥂 Soirée',
+    stages: [
+      { label: 'Apéro', minutes: 60, energy: [0.3, 0.65], flow: 'up' },
+      { label: 'On danse', minutes: 120, energy: [0.7, 1], flow: 'mix' },
+      { label: 'Fin de soirée', minutes: 30, energy: [0.1, 0.5], flow: 'down' },
+    ],
+  },
+];
+
+const fitsStage = (t: EnrichedTrack, s: Stage) => !!t.features && inRange(t.features.energy, s.energy) && inRange(t.features.tempo, s.tempo);
+
+/** Remplit chaque étape à sa durée, sans reprendre un titre d'une étape à l'autre. */
+function fillStages(stages: Stage[], pinned: EnrichedTrack[], candidates: EnrichedTrack[], rule: Rule) {
+  const used = new Set<EnrichedTrack>();
+  const perArtist = new Map<string, number>();
+  const artist = (t: EnrichedTrack) => t.track.artists[0]?.id ?? '';
+  // Un titre épinglé va dans la première étape qui lui ressemble, à défaut dans la plus longue.
+  const longest = stages.reduce((best, s, i) => (s.minutes > stages[best].minutes ? i : best), 0);
+  const pinnedByStage = stages.map((): EnrichedTrack[] => []);
+  for (const t of pinned) {
+    const i = stages.findIndex((s) => fitsStage(t, s));
+    pinnedByStage[i === -1 ? longest : i].push(t);
+    perArtist.set(artist(t), (perArtist.get(artist(t)) ?? 0) + 1);
+  }
+  const tracks: EnrichedTrack[] = [];
+  const report: NonNullable<GeneratedPlaylist['stages']> = [];
+  for (const [i, s] of stages.entries()) {
+    const picked = [...pinnedByStage[i]];
+    let left = s.minutes * 60_000 - picked.reduce((sum, t) => sum + t.track.durationMs, 0);
+    for (const t of candidates) {
+      if (left < 90_000) break;
+      if (used.has(t) || !fitsStage(t, s) || t.track.durationMs > left + 60_000) continue;
+      const n = perArtist.get(artist(t)) ?? 0;
+      if (rule.maxPerArtist > 0 && n >= rule.maxPerArtist) continue;
+      used.add(t);
+      perArtist.set(artist(t), n + 1);
+      picked.push(t);
+      left -= t.track.durationMs;
+    }
+    const seed = rule.seed + i;
+    tracks.push(...sortTracks(picked, s.flow === 'up' ? 'energy_asc' : s.flow === 'down' ? 'energy_desc' : 'shuffle', seed));
+    report.push({ label: s.label, count: picked.length, minutes: Math.round(picked.reduce((sum, t) => sum + t.track.durationMs, 0) / 60_000), wanted: s.minutes });
+  }
+  return { tracks, report };
 }
 
 /** `pool` restreint la génération à un sous-ensemble de titres (ex. une ambiance détectée). */
@@ -147,6 +227,19 @@ export function generate(index: LibraryIndex, rule: Rule, pool?: Set<string>): G
     matched = matched.filter((t) => keep.has(t));
   }
 
+  if (rule.stages?.length) {
+    const candidates = priorityOrder(matched, rule.sort === 'affinity', rule.seed).filter((t) => !banned.has(t.track.id));
+    const { tracks, report } = fillStages(rule.stages, pinned, candidates, rule);
+    const withoutFeatures = candidates.filter((t) => !t.features).length;
+    return {
+      tracks,
+      matchedCount: candidates.length - withoutFeatures + pinned.length,
+      missingFeatures: filtered.missingFeatures + withoutFeatures,
+      duplicatesRemoved,
+      stages: report,
+    };
+  }
+
   // Sélection d'abord (aléatoire ou par affinité), mise en ordre ensuite :
   // sinon « énergie croissante » + limite 50 ne garderait que les 50 titres les plus calmes.
   // Les exclusions sont retirées après le tirage : retirer un titre de l'aperçu ne rebat pas les autres.
@@ -160,24 +253,40 @@ export function generate(index: LibraryIndex, rule: Rule, pool?: Set<string>): G
   return { tracks, matchedCount: candidates.length + pinned.length, missingFeatures: filtered.missingFeatures, duplicatesRemoved };
 }
 
+/** La recette ne trouve plus rien : la playlist Spotify ne doit surtout pas être vidée. */
+export class EmptyResultError extends Error {
+  constructor(name: string) {
+    super(`« ${name} » : aucun titre ne correspond plus à la recette. La playlist est laissée telle quelle.`);
+  }
+}
+
 /**
  * Nouveau tirage d'une playlist vivante : génère selon la recette (nouvelle graine), en gardant
  * les titres épinglés absents de la bibliothèque (ajoutés depuis la recherche Spotify).
+ * Lève EmptyResultError si rien ne correspond.
  */
 export function livingRefresh(index: LibraryIndex, saved: SavedPlaylist, seed = Math.floor(Math.random() * 1e9)): { rule: Rule; uris: string[] } {
   const rule = { ...saved.rule, seed };
   const { tracks } = generate(index, rule, saved.pool ? new Set(saved.pool) : undefined);
   const banned = new Set(rule.excluded ?? []);
   const extra = (rule.pinned ?? []).filter((id) => !index.byId.has(id) && !banned.has(id)).map((id) => `spotify:track:${id}`);
-  return { rule, uris: [...tracks.map((t) => t.track.uri), ...extra] };
+  const uris = [...tracks.map((t) => t.track.uri), ...extra];
+  // Il ne resterait que les épinglés (ou rien) : la recette ne trouve plus rien.
+  const pinned = new Set(rule.pinned ?? []);
+  if (!uris.length || (tracks.every((t) => pinned.has(t.track.id)) && uris.length < Math.min(rule.maxTracks, saved.trackCount))) throw new EmptyResultError(saved.name);
+  return { rule, uris };
 }
 
 // ---------- Nom et description automatiques ----------
 
 export const formatMinutes = (m: number) => (m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${String(m % 60).padStart(2, '0')}` : ''}` : `${m} min`);
 
-export function describeRule(rule: Rule, artistName: (id: string) => string): { name: string; description: string } {
+export function describeRule(rule: Rule, artistName: (id: string) => string, playlistName?: (id: string) => string | undefined): { name: string; description: string } {
   const parts: string[] = [];
+  const names = (ids: string[]) => ids.map((id) => playlistName?.(id)).filter(Boolean).slice(0, 2).map((n) => `« ${n} »`).join(', ');
+  if (rule.stages?.length) parts.push(rule.stages.map((s) => s.label.toLowerCase()).join(' → '));
+  const from = names(rule.playlistsInclude ?? []);
+  if (from) parts.push(`depuis ${from}`);
   if (rule.moods.length) parts.push(rule.moods.map((m) => MOOD_BY_ID[m].label).join(' / '));
   if (rule.families.length) parts.push(rule.families.map((f) => FAMILY_BY_ID[f]?.label ?? f).join(' / '));
   if (rule.genres.length) parts.push(rule.genres.slice(0, 3).join(', '));
@@ -197,8 +306,17 @@ export function describeRule(rule: Rule, artistName: (id: string) => string): { 
   if (rule.notPlayedForDays) parts.push(`pas écoutés depuis ${rule.notPlayedForDays} j`);
   if (rule.playedWithinDays) parts.push(`écoutés ces ${rule.playedWithinDays} j`);
   if (rule.discoveredWithinDays) parts.push(`découverts ces ${rule.discoveredWithinDays} j`);
-  if (rule.maxMinutes) parts.push(`${formatMinutes(rule.maxMinutes)} max`);
+  if (rule.instrumentalness) parts.push(rule.instrumentalness[0] >= 0.5 ? 'instrumental' : `instrumental ${pct(rule.instrumentalness)}`);
+  const without = [
+    ...(rule.familiesExclude ?? []).map((f) => FAMILY_BY_ID[f]?.label ?? f),
+    ...(rule.genresExclude ?? []),
+    ...(rule.moodsExclude ?? []).map((m) => MOOD_BY_ID[m].label),
+  ];
+  if (without.length) parts.push(`sans ${without.slice(0, 3).join(', ')}`);
+  const avoid = names(rule.playlistsExclude ?? []);
+  if (avoid) parts.push(`sauf ${avoid}`);
+  if (rule.maxMinutes && !rule.stages?.length) parts.push(`${formatMinutes(rule.maxMinutes)} max`);
   const name = parts.length ? parts.slice(0, 3).join(' · ') : 'Mix de ma bibliothèque';
-  const description = `${[...parts, SORT_LABELS[rule.sort].toLowerCase()].join(' · ')} — généré par Sillon le ${new Date().toLocaleDateString('fr-FR')}`;
+  const description = `${[...parts, ...(rule.stages?.length ? [] : [SORT_LABELS[rule.sort].toLowerCase()])].join(' · ')} — généré par Sillon le ${new Date().toLocaleDateString('fr-FR')}`;
   return { name, description: description.slice(0, 300) };
 }

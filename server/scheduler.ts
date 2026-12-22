@@ -8,7 +8,7 @@ import { runAs } from './auth';
 import { config } from './config';
 import { finishRun, getDoc, getUser, listUsers, onDocChange, progressRun, pruneRuns, startRun } from './db';
 import { notify } from './notify';
-import { migrateUser, TASKS } from './tasks';
+import { checkSession, migrateUser, TASKS } from './tasks';
 
 const running = new Map<string, { runId: number; controller: AbortController }>();
 const crons = new Map<string, Cron[]>();
@@ -56,7 +56,8 @@ export async function runJob(userId: string, kind: RunnableJob, trigger: JobRun[
     const message = controller.signal.aborted ? 'Arrêtée' : e instanceof Error ? e.message : String(e);
     finishRun(runId, 'error', message);
     log('erreur', message);
-    if (!controller.signal.aborted) {
+    // Connexion expirée : un message dédié est déjà parti.
+    if (!controller.signal.aborted && !getUser(userId)?.needs_reauth) {
       await notify(userId, 'failure', `Échec : ${JOB_LABELS[kind]}`, message).catch(() => undefined);
     }
   } finally {
@@ -96,6 +97,9 @@ export function schedule(userId: string) {
   for (const k of ['radar', 'timeMachine', 'monthlyTop'] as const) {
     if (a[k].enabled) add(at(a[k].schedule), k);
   }
+  if (a.recap.enabled) add(at(a.recap.schedule), 'recap');
+  // Prévient avant que la connexion Spotify n'expire. Pas une tâche du journal : rien à faire tant que tout va bien.
+  jobs.push(new Cron('0 11 * * *', { timezone: config.timezone, protect: true }, () => void checkSession(userId).catch(() => undefined)));
   if (a.livingRefresh) {
     for (const s of saved) if (s.schedule) add(at(s.schedule), 'living', s.spotifyId);
   }
@@ -107,7 +111,8 @@ export function schedule(userId: string) {
 export function nextRuns(userId: string): NextRun[] {
   const out: NextRun[] = [];
   for (const c of crons.get(userId) ?? []) {
-    const [, kind, target] = (c.name ?? '').split(':');
+    if (!c.name) continue;
+    const [, kind, target] = c.name.split(':');
     const next = c.nextRun();
     if (next) out.push({ kind: kind as JobKind, target: target || undefined, at: next.toISOString() });
   }

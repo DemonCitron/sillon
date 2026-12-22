@@ -4,8 +4,7 @@
 const AUTHORIZE_URL = 'https://accounts.spotify.com/authorize';
 const TOKEN_URL = 'https://accounts.spotify.com/api/token';
 
-export { SCOPES } from './scopes';
-import { SCOPES } from './scopes';
+import { requiredMissing, SCOPES } from './scopes';
 
 const K_CLIENT = 'sillon.clientId';
 const K_TOKENS = 'sillon.tokens';
@@ -18,6 +17,24 @@ interface Tokens {
   expiresAt: number;
   /** Scopes accordés (absent sur les sessions créées avant leur mémorisation). */
   scope?: string;
+  /** Date de la connexion : l'autorisation expire six mois plus tard (absente sur les anciennes sessions). */
+  authorizedAt?: number;
+  /** Spotify a refusé de renouveler la session : il faut se reconnecter. */
+  expired?: boolean;
+}
+
+/** L'autorisation Spotify a expiré ou a été révoquée. */
+export class SessionExpiredError extends Error {
+  constructor() {
+    super('Ta connexion Spotify a expiré (elle dure six mois) : reconnecte-toi. Tes données restent en place.');
+  }
+}
+
+const expiredListeners = new Set<() => void>();
+/** Prévient l'interface quand la session expire en cours d'utilisation. Renvoie de quoi se désabonner. */
+export function onSessionExpired(cb: () => void): () => void {
+  expiredListeners.add(cb);
+  return () => expiredListeners.delete(cb);
 }
 
 export function getClientId(): string {
@@ -99,14 +116,23 @@ async function requestTokens(body: Record<string, string>): Promise<Tokens> {
     body: new URLSearchParams({ client_id: getClientId(), ...body }),
   });
   const json = await res.json();
-  if (!res.ok) throw new Error(json.error_description || json.error || 'Échec du token Spotify');
   const previous = readTokens();
+  if (!res.ok) {
+    if (body.grant_type === 'refresh_token' && json.error === 'invalid_grant') {
+      if (previous) localStorage.setItem(K_TOKENS, JSON.stringify({ ...previous, expired: true }));
+      expiredListeners.forEach((cb) => cb());
+      throw new SessionExpiredError();
+    }
+    throw new Error(json.error_description || json.error || 'Échec du token Spotify');
+  }
   const tokens: Tokens = {
     accessToken: json.access_token,
     // Spotify ne renvoie pas toujours un nouveau refresh token.
     refreshToken: json.refresh_token ?? previous?.refreshToken ?? '',
     expiresAt: Date.now() + json.expires_in * 1000,
     scope: json.scope ?? previous?.scope,
+    // Rafraîchir le jeton ne prolonge pas l'autorisation : seule une connexion repart pour six mois.
+    authorizedAt: body.grant_type === 'authorization_code' ? Date.now() : previous?.authorizedAt,
   };
   localStorage.setItem(K_TOKENS, JSON.stringify(tokens));
   return tokens;
@@ -122,10 +148,11 @@ function readTokens(): Tokens | null {
 }
 
 /** Scopes demandés par l'app mais pas accordés à la session actuelle (nouvelles fonctions). */
-export function missingScopes(): string[] {
-  const granted = new Set((readTokens()?.scope ?? '').split(' '));
-  return SCOPES.filter((s) => !granted.has(s));
-}
+export const missingScopes = (): string[] => requiredMissing(readTokens()?.scope);
+export const hasScope = (scope: string) => (readTokens()?.scope ?? '').split(' ').includes(scope);
+
+export const isSessionExpired = () => !!readTokens()?.expired;
+export const authorizedAt = () => readTokens()?.authorizedAt;
 
 export function isLoggedIn(): boolean {
   return !!readTokens()?.refreshToken;
@@ -136,6 +163,7 @@ let refreshing: Promise<Tokens> | null = null;
 export async function getAccessToken(force = false): Promise<string> {
   const tokens = readTokens();
   if (!tokens) throw new Error('Non connecté');
+  if (tokens.expired) throw new SessionExpiredError();
   if (!force && tokens.expiresAt - 60_000 > Date.now()) return tokens.accessToken;
   refreshing ??= requestTokens({
     grant_type: 'refresh_token',

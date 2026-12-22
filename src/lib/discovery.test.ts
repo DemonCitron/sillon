@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defaultAutomations, emptyAutoState } from './automations';
-import { discoveryName, genreCandidates, migrateWeeklyDiscoveries, newDiscoveryRecipe, planDiscoveryUpdate } from './discovery';
+import { applyFeedback, discoveryName, feedbackSummary, genreCandidates, manualChanges, migrateWeeklyDiscoveries, newDiscoveryRecipe, planDiscoveryUpdate } from './discovery';
 import { defaultRule } from './generator';
 import { buildIndex } from './indexer';
 import type { Recommendation } from './recommend';
@@ -51,7 +51,7 @@ describe('playlists de découvertes', () => {
     const d = newDiscoveryRecipe({ source: 'recent', unknownArtistsOnly: true }, 2, [reco('x', 'Song (Remastered)', 'Band')]);
     expect(d.proposed).toEqual(['x']);
     expect(d.proposedNames[0]).toBeTruthy();
-    expect(d.current).toEqual([{ id: 'x', key: d.proposedNames[0] }]);
+    expect(d.current).toEqual([{ id: 'x', key: d.proposedNames[0], artist: 'Band' }]);
   });
 
   it('nomme la playlist selon la recette', () => {
@@ -114,5 +114,28 @@ describe('artistes d’un genre', () => {
     expect(names[0]).toBe('NewJeans');
     expect(out.find((c) => c.name === 'NewJeans')!.dzId).toBe(3);
     expect(names).toEqual(expect.arrayContaining(['BTS', 'aespa']));
+  });
+});
+
+describe('ce que les découvertes apprennent', () => {
+  const candidate = (name: string, because: string[] = []) => ({ name, score: 1, because });
+
+  it('écarte un artiste nettement rejeté et favorise ce qui plaît', () => {
+    const out = applyFeedback([candidate('Nul'), candidate('Bof'), candidate('Neutre'), candidate('Super'), candidate('Voisin', ['Super'])], { nul: -2, bof: -1, super: 2 });
+    const score = Object.fromEntries(out.map((c) => [c.name, c.score]));
+    expect(score.Nul).toBeUndefined();
+    expect(score.Bof).toBeLessThan(1);
+    expect(score.Neutre).toBe(1);
+    expect(score.Super).toBeGreaterThan(score.Voisin);
+    expect(score.Voisin).toBeGreaterThan(1);
+    expect(feedbackSummary({ nul: -2, super: 2, tiede: 0.3 })).toEqual({ more: ['super'], less: ['nul'] });
+  });
+
+  it('relève les retouches faites dans l’app Spotify, sans confondre avec une playlist vidée', () => {
+    const current = ['a', 'b', 'c', 'd'].map((id) => ({ id, key: `k-${id}`, artist: 'X' }));
+    const entry = (id: string) => ({ uri: `spotify:track:${id}`, id, name: id, artists: 'X', mainArtist: 'X', durationMs: 1, kind: 'track' as const });
+    expect(manualChanges(current, ['a', 'b', 'c', 'neuf'].map(entry))).toEqual({ excluded: ['d'], pinned: ['neuf'] });
+    expect(manualChanges(current, ['a'].map(entry))).toEqual({ excluded: [], pinned: [] });
+    expect(manualChanges(current, [])).toEqual({ excluded: [], pinned: [] });
   });
 });

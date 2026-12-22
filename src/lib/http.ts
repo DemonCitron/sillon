@@ -27,6 +27,19 @@ export class HttpError extends Error {
   }
 }
 
+/** Attente demandée au-delà de laquelle on préfère rendre la main avec un message clair. */
+const MAX_WAIT = 90_000;
+
+/** Quota épuisé (429 avec « QUOTA_EXCEEDED ») : réessayer tout de suite ne ferait qu'aggraver les choses. */
+async function isQuotaExceeded(res: Response): Promise<boolean> {
+  if (res.status !== 429) return false;
+  try {
+    return (await res.clone().text()).includes('QUOTA_EXCEEDED');
+  } catch {
+    return false;
+  }
+}
+
 export function isAbort(e: unknown): boolean {
   return e instanceof DOMException && e.name === 'AbortError';
 }
@@ -61,7 +74,8 @@ export async function fetchWithRetry(
     if (retryable && attempt < retries) {
       const retryAfter = Number(res.headers.get('Retry-After'));
       const wait = retryAfter > 0 ? retryAfter * 1000 : 1000 * 2 ** attempt;
-      await sleep(Math.min(wait, 60_000), init.signal ?? undefined);
+      if (wait > MAX_WAIT || (await isQuotaExceeded(res))) return res;
+      await sleep(wait, init.signal ?? undefined);
       continue;
     }
     return res;
@@ -77,6 +91,7 @@ export async function throttledEach<T>(
   let next = 0;
   let lastStart = 0;
   let gate = Promise.resolve();
+  let failed = false;
   const reserveSlot = () => {
     // Sérialise les démarrages pour garantir l'intervalle minimal.
     const p = gate.then(async () => {
@@ -88,11 +103,17 @@ export async function throttledEach<T>(
     return p;
   };
   const worker = async () => {
-    while (next < items.length) {
+    // Une erreur arrête aussi les autres : inutile d'insister (quota épuisé, session expirée…).
+    while (next < items.length && !failed) {
       if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const i = next++;
-      await reserveSlot();
-      await task(items[i], i);
+      try {
+        await reserveSlot();
+        await task(items[i], i);
+      } catch (e) {
+        failed = true;
+        throw e;
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(opts.concurrency, items.length) }, worker));

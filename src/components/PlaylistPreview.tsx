@@ -28,7 +28,7 @@ export default function PlaylistPreview({
   const rule = useDeferredValue(liveRule);
   const stale = rule !== liveRule;
   const poolSet = useMemo(() => (pool ? new Set(pool) : undefined), [pool]);
-  const auto = useMemo(() => describeRule(rule, store.artistName), [rule, store.artistName]);
+  const auto = useMemo(() => describeRule(rule, store.artistName, store.playlistName), [rule, store.artistName, store.playlistName]);
 
   // Titres retirés de l'aperçu : remplacés par d'autres, et mémorisés comme exclus dans la recette.
   const [removed, setRemoved] = useState<string[]>([]);
@@ -52,7 +52,8 @@ export default function PlaylistPreview({
   }, [rule, poolSet]);
 
   const tracks = result.tracks;
-  const djInfo = rule.sort === 'harmonic' || rule.sort === 'energy_arc' || rule.sort === 'tempo_asc' || rule.sort === 'tempo_desc';
+  const short = (result.stages ?? []).filter((s) => s.minutes < s.wanted * 0.75);
+  const djInfo = !!rule.stages?.length || rule.sort === 'harmonic' || rule.sort === 'energy_arc' || rule.sort === 'tempo_asc' || rule.sort === 'tempo_desc';
   const fullName = `${store.settings.playlistPrefix}${name.trim() || auto.name}`.slice(0, 100);
   const nameTaken = useMemo(
     () =>
@@ -109,6 +110,15 @@ export default function PlaylistPreview({
           )}
         </span>
       </div>
+
+      {result.stages && tracks.length > 0 && (
+        <p className="small muted">
+          {result.stages.map((s) => `${s.label} : ${s.count} titres, ${s.minutes} min`).join(' → ')}
+        </p>
+      )}
+      {short.length > 0 && tracks.length > 0 && (
+        <p className="warn small">Pas assez de titres pour remplir : {short.map((s) => `${s.label} (${s.minutes} min sur ${s.wanted})`).join(', ')}. Élargis l’énergie ou les critères.</p>
+      )}
 
       {tracks.length === 0 ? (
         <p className="empty-inline">Aucun titre ne correspond. Élargis un peu les critères.</p>

@@ -22,6 +22,7 @@ npx wrangler secret put API_KEY             # invente une longue clé aléatoire
    Note l'URL affichée, par ex. `https://sillon-history.ton-compte.workers.dev`.
 3. Dans le [dashboard Spotify](https://developer.spotify.com/dashboard), ajoute la Redirect URI `https://sillon-history.ton-compte.workers.dev/callback`.
 4. Ouvre `https://sillon-history.ton-compte.workers.dev/login?key=TA_CLE` et autorise l'accès. Seul le scope `user-read-recently-played` est demandé.
+   Spotify limite cette connexion à six mois : quand Sillon signale que le worker n'enregistre plus, rouvre cette même adresse.
 5. Dans Sillon, va dans **Réglages › Enregistrement continu**, colle l'URL et la clé.
 
 ## Routes

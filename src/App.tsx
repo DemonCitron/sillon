@@ -15,6 +15,7 @@ import { SubTabs } from './components/ui';
 import Welcome from './components/Welcome';
 import { handleCallback, isLoggedIn, login } from './lib/auth';
 import { serverLogin, type ServerConfig } from './lib/remote';
+import { EXPIRY_WARNING_DAYS } from './lib/scopes';
 import type { Rule, SavedPlaylist } from './lib/types';
 import { StoreProvider, useStore } from './store';
 
@@ -153,6 +154,9 @@ function Shell() {
     go('mine');
   };
 
+  const daysLeft = store.session.daysLeft ?? Infinity;
+  const expiresSoon = daysLeft <= EXPIRY_WARNING_DAYS;
+
   const nav = NAV.find((n) => n.id === route.tab)!;
   const subs = nav.subs?.filter((s) => !s.serverOnly || store.server);
   const subTabs = subs && subs.length > 1 && <SubTabs tabs={subs} value={route.sub ?? subs[0].id} onChange={(sub) => go(route.tab, sub)} />;
@@ -197,9 +201,15 @@ function Shell() {
 
       <TaskBar />
 
-      {store.needsReauth && (
-        <div className="banner" role="status">
-          <span>Sillon a de nouvelles fonctions (liker, suivre, lecteur) qui demandent une autorisation supplémentaire.</span>
+      {(store.needsReauth || expiresSoon) && (
+        <div className={store.session.expired ? 'banner error' : 'banner'} role="status">
+          <span>
+            {store.session.expired
+              ? 'Ta connexion Spotify a expiré (Spotify la limite à six mois). Reconnecte-toi : tes données et tes playlists restent en place.'
+              : store.needsReauth
+                ? 'Sillon a de nouvelles fonctions (liker, suivre, lecteur) qui demandent une autorisation supplémentaire.'
+                : `Ta connexion Spotify expire ${daysLeft <= 0 ? 'aujourd’hui' : daysLeft === 1 ? 'demain' : `dans ${daysLeft} jours`} (Spotify la limite à six mois). Reconnecte-toi maintenant pour éviter une coupure.`}
+          </span>
           <button className="primary small" onClick={() => (store.server ? serverLogin() : login())}>
             Reconnecter Spotify
           </button>

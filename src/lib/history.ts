@@ -19,6 +19,8 @@ export const FLAG_SKIPPED = 1;
 export const FLAG_SHUFFLE = 2;
 /** Durée d'écoute inconnue (source API/worker) : on la considère complète. */
 export const FLAG_NO_DURATION = 4;
+/** Scrobble Last.fm : horodaté au début de l'écoute, durée estimée. */
+export const FLAG_LASTFM = 8;
 
 export interface HistoryStore {
   tracks: HistoryTrack[];
@@ -119,7 +121,34 @@ export function parseExport(json: unknown): RawPlay[] {
 /** Même source : seules les lignes identiques (fichier réimporté) sont des doublons. */
 const SAME_SOURCE_WINDOW = 2_000;
 
+/** Position de la première écoute à `ts` ou après. */
+function lowerBound(ts: Float64Array, x: number): number {
+  let lo = 0;
+  let hi = ts.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (ts[mid] < x) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** Cette écoute est déjà là, à l'identique (même titre, même instant). */
+function alreadyThere(store: HistoryStore, p: RawPlay): boolean {
+  const id = spotifyIdFromUri(p.uri);
+  for (let i = lowerBound(store.ts, p.ts); i < store.ts.length && store.ts[i] === p.ts; i++) {
+    const t = store.tracks[store.track[i]];
+    if (id ? t.key === id : nameKey(t.artist, t.name) === nameKey(p.artist, p.name)) return true;
+  }
+  return false;
+}
+
+/** Fusionne des écoutes. Renvoie `store` lui-même s'il n'y a rien de nouveau : inutile alors de le réécrire. */
 export function mergePlays(store: HistoryStore, incoming: RawPlay[], fileNames: string[] = []): HistoryStore {
+  // Cas courant (relève toutes les 30 min) : quelques écoutes, déjà connues.
+  const newFiles = fileNames.some((f) => !store.importedFiles.includes(f));
+  if (!newFiles && incoming.length <= 1000 && incoming.every((p) => !Number.isFinite(p.ts) || alreadyThere(store, p))) return store;
+
   const tracks = [...store.tracks];
   const byKey = new Map(tracks.map((t, i) => [t.key, i]));
   // Permet de rattacher une écoute sans URI (export basique) à un titre dont on connaît l'URI.
@@ -161,14 +190,24 @@ export function mergePlays(store: HistoryStore, incoming: RawPlay[], fileNames: 
     const j = lastSeen.get(r.track);
     // Entre sources différentes (API vs export), l'horodatage peut être le début ou la fin de l'écoute :
     // on tolère toute la durée du titre. Au sein d'une même source, une réécoute reste une réécoute.
-    const crossSource = j !== undefined && (kept[j].flags & FLAG_NO_DURATION) !== (r.flags & FLAG_NO_DURATION);
+    const source = FLAG_NO_DURATION | FLAG_LASTFM;
+    const crossSource = j !== undefined && (kept[j].flags & source) !== (r.flags & source);
     const window = crossSource ? (kept[j!].flags & FLAG_NO_DURATION ? kept[j!].ms : r.ms) + 30_000 : SAME_SOURCE_WINDOW;
     if (j !== undefined && r.ts - kept[j].ts < window) {
-      if (kept[j].flags & FLAG_NO_DURATION && !(r.flags & FLAG_NO_DURATION)) kept[j] = r;
+      const better = (x: Row) => (x.flags & FLAG_NO_DURATION ? (x.flags & FLAG_LASTFM ? 0 : 1) : 2);
+      if (better(r) > better(kept[j])) kept[j] = r;
       continue;
     }
     lastSeen.set(r.track, kept.length);
     kept.push(r);
+  }
+
+  if (
+    !newFiles &&
+    kept.length === store.ts.length &&
+    kept.every((r, i) => r.ts === store.ts[i] && r.track === store.track[i] && r.ms === store.ms[i] && r.flags === store.flags[i])
+  ) {
+    return store;
   }
 
   return {
@@ -180,6 +219,14 @@ export function mergePlays(store: HistoryStore, incoming: RawPlay[], fileNames: 
     importedFiles: [...new Set([...store.importedFiles, ...fileNames])],
     updatedAt: new Date().toISOString(),
   };
+}
+
+/** Historique enregistré → liste d'écoutes, pour le fusionner avec un autre (restauration d'un export). */
+export function playsOf(h: HistoryStore): RawPlay[] {
+  return Array.from(h.ts, (ts, i) => {
+    const t = h.tracks[h.track[i]];
+    return { ts, ms: h.ms[i], uri: t.key.startsWith('n:') ? undefined : `spotify:track:${t.key}`, name: t.name, artist: t.artist, album: t.album, flags: h.flags[i] };
+  });
 }
 
 /** Écoutes récentes de l'API (ou du worker) → RawPlay, durée inconnue. */

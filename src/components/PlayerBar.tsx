@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { toTrack } from '../lib/sync';
 import * as sp from '../lib/spotify';
 import { useStore } from '../store';
+import { AsyncButton, PlaylistPicker } from './ui';
 
 const fmt = (ms: number) => {
   const s = Math.floor(ms / 1000);
@@ -79,11 +81,11 @@ export default function PlayerBar() {
         </div>
       ) : (
         <>
-          {item?.album.images?.[0] && <img src={item.album.images[item.album.images.length - 1].url} alt="" />}
+          {item?.album?.images?.[0] && <img src={item.album.images[item.album.images.length - 1].url} alt="" />}
           <div className="pb-info">
             <span className="pb-title">{item?.name ?? '—'}</span>
             <span className="tl-sub">
-              {item?.artists.map((a) => a.name).join(', ')} · sur {state.device.name}
+              {item?.artists?.map((a) => a.name).join(', ')} · sur {state.device.name}
             </span>
           </div>
           <div className="pb-controls">
@@ -97,6 +99,7 @@ export default function PlayerBar() {
               ⏭
             </button>
           </div>
+          {item?.id && item.type !== 'episode' && <TrackActions key={item.id} item={item} />}
           {item && (
             <div className="pb-progress">
               <span className="small muted">{fmt(progress)}</span>
@@ -112,6 +115,56 @@ export default function PlayerBar() {
       <button className="ghost small icon pb-close" onClick={() => setHidden(true)} aria-label="Masquer le lecteur">
         ✕
       </button>
+    </div>
+  );
+}
+
+/** ❤ et « ajouter à une playlist » pour le titre en cours. */
+function TrackActions({ item }: { item: sp.RawTrack }) {
+  const store = useStore();
+  const id = item.id!;
+  const known = store.library?.tracks[id];
+  // Liké dans l'app Spotify depuis la dernière synchro ? On demande directement à Spotify.
+  const [liked, setLiked] = useState(!!known?.likedAt);
+  const [adding, setAdding] = useState(false);
+  useEffect(() => {
+    let on = true;
+    sp.libraryContains([item.uri]).then(([v]) => on && setLiked(v)).catch(() => undefined);
+    return () => {
+      on = false;
+    };
+  }, [item.uri]);
+
+  const track = toTrack(item);
+  const toggle = async () => {
+    if (liked) await store.unlikeTracks([id]);
+    else await store.likeTracks([id], track ? [track] : undefined);
+    setLiked(!liked);
+  };
+  const add = async (playlistId: string) => {
+    if (!playlistId) return;
+    setAdding(false);
+    try {
+      const n = await store.addToPlaylist(playlistId, [id], track ? [track] : undefined);
+      store.say(n ? `« ${item.name} » ajouté à « ${store.playlistName(playlistId)} ».` : `« ${item.name} » est déjà dans cette playlist.`);
+    } catch (e) {
+      store.report(e);
+    }
+  };
+
+  return (
+    <div className="pb-actions">
+      <AsyncButton className={liked ? 'ghost small icon liked' : 'ghost small icon'} onClick={toggle} title={liked ? 'Retirer de tes titres likés' : 'Ajouter à tes titres likés'}>
+        {liked ? '❤' : '♡'}
+        <span className="sr-only">{liked ? 'Retirer le like' : 'Liker'}</span>
+      </AsyncButton>
+      {adding ? (
+        <PlaylistPicker value="" onChange={add} placeholder="Ajouter à…" />
+      ) : (
+        <button className="ghost small icon" onClick={() => setAdding(true)} aria-label="Ajouter à une playlist" title="Ajouter à une playlist">
+          ＋
+        </button>
+      )}
     </div>
   );
 }

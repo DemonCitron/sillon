@@ -1,6 +1,8 @@
 // Où vivent les documents de l'app : IndexedDB (mode local) ou le serveur (mode serveur).
 import { kvClear, kvGet as idbGet, kvSet as idbSet } from './db';
+import type { LibraryOp } from './libraryOps';
 import * as remote from './remote';
+import type { Library } from './types';
 
 export interface Persistence {
   readonly server: boolean;
@@ -11,6 +13,8 @@ export interface Persistence {
    * l'emporte. `replaced` indique la valeur finalement retenue quand elle diffère de celle fournie.
    */
   save<T>(key: string, value: T, rebase?: (fresh: T | undefined) => T): Promise<{ replaced?: T }>;
+  /** Petite modification de la bibliothèque, déjà appliquée à l'écran (`next`). */
+  patchLibrary(op: LibraryOp, next: Library): Promise<void>;
   /** Documents modifiés côté serveur depuis leur dernier chargement. */
   changedKeys(): Promise<string[]>;
   clear(): Promise<void>;
@@ -23,6 +27,7 @@ export const localPersistence: Persistence = {
     await idbSet(key, value);
     return {};
   },
+  patchLibrary: (_op, next) => idbSet('library', next),
   changedKeys: async () => [],
   clear: kvClear,
 };
@@ -59,6 +64,13 @@ export function serverPersistence(): Persistence {
           v = rebase(fresh?.value);
         }
         throw new Error(`Modifications concurrentes répétées sur « ${key} », réessaie.`);
+      });
+    },
+    patchLibrary(op) {
+      return enqueue('library', async () => {
+        const { before, rev } = await remote.libraryOp(op);
+        // Personne n'a écrit entre-temps : notre version est à jour. Sinon, la prochaine vérification la rechargera.
+        if (revs.get('library') === before) revs.set('library', rev);
       });
     },
     async changedKeys() {

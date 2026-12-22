@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { describeSchedule } from '../lib/automations';
-import { describeDiscovery } from '../lib/discovery';
+import { describeDiscovery, feedbackSummary } from '../lib/discovery';
 import { describeRule } from '../lib/generator';
 import { playlistUrl } from '../lib/spotify';
 import type { Rule, SavedPlaylist } from '../lib/types';
 import { useStore } from '../store';
 import { AutoPlaylistCards, SchedulePicker } from './Automations';
+import CoverPicker from './CoverPicker';
 import PlaylistEditor from './PlaylistEditor';
 
 export default function MyPlaylists({ onEdit, onDuplicate }: { onEdit: (s: SavedPlaylist) => void; onDuplicate: (r: Rule) => void }) {
@@ -14,6 +15,7 @@ export default function MyPlaylists({ onEdit, onDuplicate }: { onEdit: (s: Saved
   const [editing, setEditing] = useState<string | null>(store.editRequest?.id ?? null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
+  const [cover, setCover] = useState<string | null>(null);
 
   // Ouverture demandée depuis ailleurs (ex. juste après la création d'une playlist).
   useEffect(() => {
@@ -81,6 +83,7 @@ export default function MyPlaylists({ onEdit, onDuplicate }: { onEdit: (s: Saved
           <ul className="saved-list">
             {store.saved.map((s) => {
               const d = s.discovery;
+              const learned = feedbackSummary(d?.feedback);
               const touches = (s.rule.pinned?.length ?? 0) + (s.rule.excluded?.length ?? 0);
               return (
                 <li key={s.spotifyId} className="panel saved">
@@ -92,7 +95,7 @@ export default function MyPlaylists({ onEdit, onDuplicate }: { onEdit: (s: Saved
                       </a>
                     </span>
                     <span className="muted small">
-                      {d ? capitalize(describeDiscovery(d, store.library)) : describeRule(s.rule, store.artistName).description.split(' — ')[0]}
+                      {d ? capitalize(describeDiscovery(d, store.library)) : describeRule(s.rule, store.artistName, store.playlistName).description.split(' — ')[0]}
                     </span>
                     <span className="muted small">
                       {s.trackCount} titres · {s.isPublic ? 'publique' : 'privée'}
@@ -101,6 +104,13 @@ export default function MyPlaylists({ onEdit, onDuplicate }: { onEdit: (s: Saved
                       {!d && touches ? ` · ${s.rule.pinned?.length ?? 0} épinglé(s), ${s.rule.excluded?.length ?? 0} exclu(s)` : ''} · mise à jour le{' '}
                       {new Date(s.updatedAt).toLocaleDateString('fr-FR')}
                     </span>
+                    {(learned.more.length > 0 || learned.less.length > 0) && (
+                      <span className="muted small" title="D’après ce que tu likes, ranges, retires ou skippes dans cette playlist">
+                        {learned.more.length > 0 && `Plus de : ${learned.more.slice(0, 4).join(', ')}`}
+                        {learned.more.length > 0 && learned.less.length > 0 && ' · '}
+                        {learned.less.length > 0 && `Moins de : ${learned.less.slice(0, 4).join(', ')}`}
+                      </span>
+                    )}
                     {store.server && (
                       <span className="row small living-auto">
                         <label className="check">
@@ -144,6 +154,9 @@ export default function MyPlaylists({ onEdit, onDuplicate }: { onEdit: (s: Saved
                             <button className="ghost small" onClick={() => setEditing(s.spotifyId)}>
                               Retoucher les titres
                             </button>
+                            <button className="ghost small" onClick={() => setCover(s.spotifyId)}>
+                              Changer la pochette
+                            </button>
                             {!d && !s.pool && (
                               <button className="ghost small" onClick={() => onDuplicate({ ...s.rule, pinned: [], excluded: [] })}>
                                 Dupliquer la recette
@@ -164,6 +177,7 @@ export default function MyPlaylists({ onEdit, onDuplicate }: { onEdit: (s: Saved
                       </>
                     )}
                   </div>
+                  {cover === s.spotifyId && <CoverPicker playlistId={s.spotifyId} name={s.name} onClose={() => setCover(null)} />}
                 </li>
               );
             })}

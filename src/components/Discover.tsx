@@ -1,16 +1,17 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { normalizeName } from '../lib/enrich';
 import { computeHistoryStats } from '../lib/historyStats';
-import { isAbort } from '../lib/http';
 import { radarArtists, radarTracks, releaseRadar, type Release } from '../lib/radar';
 import { describeDiscovery, discoveryName, findDiscoveries, GENRE_IDEAS, type DiscoveryQuery } from '../lib/discovery';
 import { artistEssentials, knownSets, type Recommendation } from '../lib/recommend';
 import * as sp from '../lib/spotify';
-import type { DiscoverySource, SavedPlaylist } from '../lib/types';
+import type { DiscoveryDepth, DiscoverySource, SavedPlaylist } from '../lib/types';
 import { useStore } from '../store';
+import { JobProgress, useJob } from './job';
+import OthersView from './OthersView';
 import { AsyncButton, ChipSelect, PlaylistPicker, PreviewButton, SubTabs, TrackRow, useSelection } from './ui';
 
-type View = 'reco' | 'radar' | 'dig';
+type View = 'reco' | 'others' | 'radar' | 'dig';
 
 export default function Discover({ editingId, onCloseEdit }: { editingId: string | null; onCloseEdit: () => void }) {
   const store = useStore();
@@ -28,6 +29,7 @@ export default function Discover({ editingId, onCloseEdit }: { editingId: string
       <SubTabs
         tabs={[
           { id: 'reco', label: 'Recommandations' },
+          { id: 'others', label: 'Playlists des autres' },
           { id: 'radar', label: 'Radar de sorties' },
           { id: 'dig', label: 'À creuser' },
         ]}
@@ -35,58 +37,9 @@ export default function Discover({ editingId, onCloseEdit }: { editingId: string
         onChange={setView}
       />
       {view === 'reco' && <Recommendations onCloseEdit={onCloseEdit} />}
+      {view === 'others' && <OthersView />}
       {view === 'radar' && <Radar />}
       {view === 'dig' && <Dig />}
-    </div>
-  );
-}
-
-// ---------- Tâche locale annulable avec progression ----------
-
-function useJob() {
-  const [progress, setProgress] = useState<{ label: string; done: number; total: number } | null>(null);
-  const ctrl = useRef<AbortController | null>(null);
-  const { report } = useStore();
-  const start = async (fn: (signal: AbortSignal, onProgress: (label: string, done: number, total: number) => void) => Promise<void>) => {
-    ctrl.current?.abort();
-    const c = new AbortController();
-    ctrl.current = c;
-    setProgress({ label: 'Démarrage…', done: 0, total: 0 });
-    try {
-      await fn(c.signal, (label, done, total) => setProgress({ label, done, total }));
-    } catch (e) {
-      if (!isAbort(e)) report(e);
-    } finally {
-      if (ctrl.current === c) {
-        ctrl.current = null;
-        setProgress(null);
-      }
-    }
-  };
-  const cancel = () => {
-    ctrl.current?.abort();
-    ctrl.current = null;
-    setProgress(null);
-  };
-  return { progress, start, cancel, running: progress !== null };
-}
-
-function JobProgress({ job }: { job: ReturnType<typeof useJob> }) {
-  if (!job.progress) return null;
-  const { label, done, total } = job.progress;
-  return (
-    <div className="inline-progress">
-      <span className="spinner" aria-hidden />
-      <span>
-        {label}
-        {total ? ` — ${done}/${total}` : ''}
-      </span>
-      <div className="progress">
-        <div className="progress-fill" style={{ width: total ? `${(done / total) * 100}%` : '10%' }} />
-      </div>
-      <button className="ghost small" onClick={job.cancel}>
-        Arrêter
-      </button>
     </div>
   );
 }
@@ -108,6 +61,12 @@ const SOURCES: { id: DiscoverySource; label: string }[] = [
   { id: 'playlist', label: 'Prolonger une playlist' },
 ];
 
+const DEPTHS: { id: DiscoveryDepth; label: string }[] = [
+  { id: 'popular', label: 'Plutôt connus' },
+  { id: 'balanced', label: 'Équilibré' },
+  { id: 'deep', label: 'Plutôt confidentiels' },
+];
+
 let lastRecos: { recos: Recommendation[]; query: DiscoveryQuery; size: number } | null = null;
 
 /** Recommandations ponctuelles, playlists de découvertes vivantes, et modification de leur recette (`editing`). */
@@ -122,6 +81,7 @@ function Recommendations({ editing, onCloseEdit }: { editing?: SavedPlaylist; on
   const [artistIds, setArtistIds] = useState<string[]>(() => (recipe?.artists ?? []).map((n) => idOfArtist.get(n) ?? n));
   const [genres, setGenres] = useState<string[]>(recipe?.genres ?? []);
   const [unknownOnly, setUnknownOnly] = useState(recipe?.unknownArtistsOnly ?? true);
+  const [depth, setDepth] = useState<DiscoveryDepth>(recipe?.depth ?? 'balanced');
   const [size, setSize] = useState(recipe?.size ?? 30);
   const [result, setResult] = useState(editing ? null : lastRecos);
   const [target, setTarget] = useState('');
@@ -146,6 +106,7 @@ function Recommendations({ editing, onCloseEdit }: { editing?: SavedPlaylist; on
   const query: DiscoveryQuery = {
     source: mode,
     unknownArtistsOnly: unknownOnly,
+    depth,
     ...(mode === 'genre' ? { genres } : {}),
     ...(mode === 'artists' ? { artists: artistIds.map(store.artistName) } : {}),
     ...(mode === 'playlist' ? { playlistId } : {}),
@@ -210,6 +171,16 @@ function Recommendations({ editing, onCloseEdit }: { editing?: SavedPlaylist; on
               <PlaylistPicker value={playlistId} onChange={setPlaylistId} />
             </label>
           )}
+          <label className="field narrow">
+            <span>Notoriété</span>
+            <select value={depth} onChange={(e) => setDepth(e.target.value as DiscoveryDepth)}>
+              {DEPTHS.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+          </label>
           <label className="field narrow">
             <span>Nombre</span>
             <input type="number" min={10} max={80} value={size} onChange={(e) => setSize(Math.max(5, Math.min(80, Number(e.target.value) || 30)))} />

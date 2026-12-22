@@ -1,4 +1,4 @@
-import { isAbort, throttledEach } from './http';
+import { HttpError, isAbort, throttledEach } from './http';
 import * as sp from './spotify';
 import type { Artist, Library, PlaylistMeta, Track, TimeRange } from './types';
 import { TIME_RANGES } from './types';
@@ -9,7 +9,7 @@ export interface Progress {
   total?: number;
 }
 
-function toTrack(raw: sp.RawTrack): Track | null {
+export function toTrack(raw: sp.RawTrack): Track | null {
   if (!raw.id || raw.is_local || (raw.type && raw.type !== 'track')) return null;
   const images = raw.album.images ?? [];
   // La plus petite pochette >= 64px suffit pour l'affichage en liste.
@@ -28,12 +28,32 @@ function toTrack(raw: sp.RawTrack): Track | null {
   };
 }
 
+/** Au-delà, on relit tout : les métadonnées des titres et une éventuelle dérive sont remises à plat. */
+const FULL_SYNC_DAYS = 14;
+
+/**
+ * Titres likés : ne relit que les nouveaux si le compte tombe juste (aucun retrait passé inaperçu),
+ * sinon null et l'appelant relit tout.
+ */
+async function newLikes(previous: Library, signal?: AbortSignal) {
+  if (!previous.likes?.newest) return null;
+  const recent = await sp.getSavedTracksSince(previous.likes.newest, signal);
+  if (!recent || recent.total === undefined) return null;
+  const ids = new Set(Object.values(previous.tracks).filter((t) => t.likedAt).map((t) => t.id));
+  for (const r of recent.rows) if (r.track?.id) ids.add(r.track.id);
+  return ids.size === recent.total ? recent : null;
+}
+
 /**
  * Synchronise tout ce qui est lisible en mode dev : likés, playlists possédées/collaboratives,
  * tops (3 périodes), écoutes récentes et artistes suivis.
  */
 export async function syncLibrary(
-  opts: { excludePlaylistIds: Set<string> },
+  opts: {
+    excludePlaylistIds: Set<string>;
+    /** Dernière synchro : les playlists inchangées (même version) et les likés déjà connus ne sont pas relus. */
+    previous?: Library | null;
+  },
   onProgress: (p: Progress) => void,
   signal?: AbortSignal,
 ): Promise<Library> {
@@ -60,12 +80,38 @@ export async function syncLibrary(
   onProgress({ label: 'Profil', done: 0 });
   const me = await sp.getMe(signal);
 
+  const reusable =
+    opts.previous?.user.id === me.id && opts.previous.fullSyncedAt && Date.now() - Date.parse(opts.previous.fullSyncedAt) < FULL_SYNC_DAYS * 86_400_000
+      ? opts.previous
+      : null;
+  /** Reprend un titre de la synchro précédente, sans ce qui est recalculé (like, playlists, tops, écoutes). */
+  const reuse = (id: string): Track | null => {
+    const old = reusable?.tracks[id];
+    if (!old) return null;
+    if (!tracks[id]) {
+      const { likedAt: _l, lastPlayedAt: _p, ...rest } = old;
+      tracks[id] = { ...rest, playlists: [], topRanks: {} };
+      for (const a of old.artists) artists[a.id] ??= { id: a.id, name: a.name, topRanks: {}, followed: false, spotifyGenres: reusable!.artists[a.id]?.spotifyGenres };
+    }
+    return tracks[id];
+  };
+
   onProgress({ label: 'Titres likés', done: 0 });
-  const saved = await sp.getSavedTracks((done, total) => onProgress({ label: 'Titres likés', done, total }), signal);
+  const recent = reusable && (await newLikes(reusable, signal));
+  const saved = recent ? recent.rows : await sp.getSavedTracks((done, total) => onProgress({ label: 'Titres likés', done, total }), signal);
   for (const row of saved) {
-    const t = upsert(row.track);
+    const t = row.track && upsert(row.track);
     if (t) t.likedAt = row.added_at;
   }
+  if (recent) {
+    for (const old of Object.values(reusable!.tracks)) {
+      if (!old.likedAt) continue;
+      const t = reuse(old.id)!;
+      t.likedAt ??= old.likedAt;
+    }
+  }
+  const newest = saved.reduce((max, r) => (r.added_at > max ? r.added_at : max), recent ? reusable!.likes!.newest : '');
+  const likes = newest ? { total: recent?.total ?? saved.length, newest } : undefined;
 
   onProgress({ label: 'Playlists', done: 0 });
   const rawPlaylists = (await sp.getMyPlaylists(signal)).filter((p): p is sp.RawPlaylist => !!p);
@@ -78,18 +124,33 @@ export async function syncLibrary(
       collaborative: p.collaborative,
       trackCount: p.items?.total ?? p.tracks?.total ?? 0,
       image: p.images?.[0]?.url,
-      // Spotify ne renvoie le contenu que des playlists possédées ou collaboratives.
+      ownerName: owned ? undefined : (p.owner.display_name ?? p.owner.id),
+      snapshotId: p.snapshot_id,
+      // Les playlists des autres ne comptent pas dans tes stats : elles se lisent à la demande (Découvrir).
       synced: (owned || p.collaborative) && !opts.excludePlaylistIds.has(p.id),
     };
   });
   const toSync = playlists.filter((p) => p.synced);
   const playlistItems: Record<string, string[]> = {};
+  const playlistUris: Record<string, string[]> = {};
+  const previousMeta = new Map((reusable?.playlists ?? []).map((p) => [p.id, p]));
+  const attach = (id: string, t: Track) => {
+    if (!t.playlists.includes(id)) t.playlists.push(id);
+  };
   // Plusieurs playlists à la fois (débit borné) : la plupart tiennent en une ou deux pages.
   let loaded = 0;
   onProgress({ label: 'Contenu des playlists', done: 0, total: toSync.length });
   await throttledEach(
     toSync,
     async (pl) => {
+      const known = reusable?.playlistItems?.[pl.id];
+      if (known && pl.snapshotId && previousMeta.get(pl.id)?.snapshotId === pl.snapshotId && known.every((id) => reusable!.tracks[id])) {
+        for (const id of known) attach(pl.id, reuse(id)!);
+        playlistItems[pl.id] = known;
+        if (reusable!.playlistUris?.[pl.id]) playlistUris[pl.id] = reusable!.playlistUris[pl.id];
+        loaded++;
+        return;
+      }
       try {
         const raws = await sp.getPlaylistTracks(pl.id, signal);
         const ids: string[] = [];
@@ -97,16 +158,19 @@ export async function syncLibrary(
           const t = upsert(raw);
           if (!t) continue;
           ids.push(t.id);
-          if (!t.playlists.includes(pl.id)) t.playlists.push(pl.id);
+          attach(pl.id, t);
         }
         playlistItems[pl.id] = ids;
+        if (ids.length !== raws.length) playlistUris[pl.id] = raws.map((r) => r.uri);
       } catch (e) {
-        if (signal?.aborted || isAbort(e)) throw e;
-        pl.synced = false; // playlist illisible : on continue sans elle
+        // Illisible : on continue sans elle. Quota épuisé, session expirée ou réseau coupé : on arrête tout,
+        // plutôt que d'enregistrer une bibliothèque à trous.
+        if (signal?.aborted || isAbort(e) || !(e instanceof HttpError) || e.status === 429) throw e;
+        pl.synced = false;
       }
       onProgress({ label: `Playlist « ${pl.name} »`, done: ++loaded, total: toSync.length });
     },
-    { concurrency: 3, minIntervalMs: 80, signal },
+    { concurrency: 3, minIntervalMs: reusable ? 10 : 80, signal },
   );
   // Ordre stable des playlists de chaque titre, quel que soit l'ordre d'arrivée.
   const order = new Map(toSync.map((p, i) => [p.id, i]));
@@ -142,6 +206,9 @@ export async function syncLibrary(
     artists,
     playlists,
     playlistItems,
+    ...(Object.keys(playlistUris).length ? { playlistUris } : {}),
+    ...(likes ? { likes } : {}),
     syncedAt: new Date().toISOString(),
+    fullSyncedAt: reusable ? reusable.fullSyncedAt : new Date().toISOString(),
   };
 }

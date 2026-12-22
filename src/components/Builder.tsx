@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import { FAMILY_BY_ID } from '../lib/genres';
-import { defaultRule, formatMinutes } from '../lib/generator';
+import { defaultRule, formatMinutes, STAGE_PRESETS } from '../lib/generator';
 import { MOODS } from '../lib/moods';
-import type { Rule, SavedPlaylist, SortMode, Source } from '../lib/types';
+import type { Rule, SavedPlaylist, SortMode, Source, Stage } from '../lib/types';
 import { useStore } from '../store';
 import PlaylistPreview from './PlaylistPreview';
 import { ChipSelect, RangeField, SortOptions, type Option } from './ui';
@@ -96,6 +96,15 @@ export default function Builder({ initialRule, editing, onCancelEdit }: { initia
     };
   }, [index, store.artistName]);
 
+  // Seules les playlists synchronisées ont un contenu connu.
+  const playlists = useMemo(
+    () => (store.library?.playlists ?? []).filter((p) => p.synced && store.library?.playlistItems?.[p.id]).map((p) => ({ value: p.id, label: p.name, count: p.trackCount })),
+    [store.library],
+  );
+  /** Liste vide → critère absent, pour que la recette reste compacte. */
+  const list = <T,>(v: T[]) => (v.length ? v : undefined);
+  const staged = !!rule.stages?.length;
+
   const coverageWarning = index.coverage.features < 0.3;
 
   return (
@@ -124,21 +133,41 @@ export default function Builder({ initialRule, editing, onCancelEdit }: { initia
           </div>
         )}
 
+        <Section title="Étapes">
+          <label className="field">
+            <span>Dérouler la playlist en plusieurs temps</span>
+            <select
+              value={staged ? (STAGE_PRESETS.find((p) => JSON.stringify(p.stages) === JSON.stringify(rule.stages))?.label ?? 'custom') : ''}
+              onChange={(e) => set({ stages: STAGE_PRESETS.find((p) => p.label === e.target.value)?.stages.map((s) => ({ ...s })) })}
+            >
+              <option value="">Non, d’un seul tenant</option>
+              {STAGE_PRESETS.map((p) => (
+                <option key={p.label} value={p.label}>
+                  {p.label}
+                </option>
+              ))}
+              {staged && <option value="custom">Personnalisé</option>}
+            </select>
+          </label>
+          {staged && <StageEditor stages={rule.stages!} onChange={(stages) => set({ stages: list(stages) })} />}
+        </Section>
+
         <Section title="Mise en forme">
+          {staged && <p className="muted small">Avec des étapes, ce sont elles qui fixent la durée et l’ordre.</p>}
           <label className="field">
             <span>Ordre</span>
-            <select value={rule.sort} onChange={(e) => set({ sort: e.target.value as SortMode })}>
+            <select disabled={staged} value={rule.sort} onChange={(e) => set({ sort: e.target.value as SortMode })}>
               <SortOptions exclude={index.hasHistory || rule.sort === 'plays_desc' ? [] : ['plays_desc']} />
             </select>
           </label>
           <div className="row wrap">
             <label className="field">
               <span>Nombre de titres</span>
-              <input type="number" min={5} max={500} value={rule.maxTracks} onChange={(e) => set({ maxTracks: Math.max(1, Number(e.target.value) || 50) })} />
+              <input type="number" min={5} max={500} disabled={staged} value={rule.maxTracks} onChange={(e) => set({ maxTracks: Math.max(1, Number(e.target.value) || 50) })} />
             </label>
             <label className="field">
               <span>Durée max</span>
-              <select value={rule.maxMinutes ?? 0} onChange={(e) => set({ maxMinutes: Number(e.target.value) || undefined })}>
+              <select disabled={staged} value={rule.maxMinutes ?? 0} onChange={(e) => set({ maxMinutes: Number(e.target.value) || undefined })}>
                 <option value={0}>illimitée</option>
                 {DURATIONS.map((m) => (
                   <option key={m} value={m}>
@@ -169,6 +198,11 @@ export default function Builder({ initialRule, editing, onCancelEdit }: { initia
             <summary className="small">Genres précis ({options.genres.length})</summary>
             <ChipSelect options={options.genres} selected={rule.genres} onChange={(genres) => set({ genres })} placeholder="Chercher un genre (shoegaze, french house…)" />
           </details>
+          <details open={!!(rule.familiesExclude?.length || rule.genresExclude?.length)}>
+            <summary className="small">Exclure des genres {excludedCount(rule.familiesExclude, rule.genresExclude)}</summary>
+            <ChipSelect options={options.families} selected={rule.familiesExclude ?? []} onChange={(v) => set({ familiesExclude: list(v) })} searchable={false} />
+            <ChipSelect options={options.genres} selected={rule.genresExclude ?? []} onChange={(v) => set({ genresExclude: list(v) })} placeholder="Genre précis à exclure…" maxSuggestions={6} />
+          </details>
         </Section>
 
         <Section title="Moods">
@@ -179,6 +213,10 @@ export default function Builder({ initialRule, editing, onCancelEdit }: { initia
             onChange={(m) => set({ moods: m as Rule['moods'] })}
             searchable={false}
           />
+          <details open={!!rule.moodsExclude?.length}>
+            <summary className="small">Exclure des moods {excludedCount(rule.moodsExclude)}</summary>
+            <ChipSelect options={options.moods} selected={rule.moodsExclude ?? []} onChange={(m) => set({ moodsExclude: list(m as Rule['moods']) })} searchable={false} />
+          </details>
         </Section>
 
         <Section title="Artistes">
@@ -188,6 +226,17 @@ export default function Builder({ initialRule, editing, onCancelEdit }: { initia
             <ChipSelect options={options.artists} selected={rule.artistsExclude} onChange={(artistsExclude) => set({ artistsExclude })} placeholder="Artiste à exclure…" maxSuggestions={8} />
           </details>
         </Section>
+
+        {playlists.length > 0 && (
+          <Section title="Playlists">
+            <span className="muted small">Uniquement les titres de :</span>
+            <ChipSelect options={playlists} selected={rule.playlistsInclude ?? []} onChange={(v) => set({ playlistsInclude: list(v) })} placeholder="Chercher une playlist…" maxSuggestions={5} />
+            <details open={!!rule.playlistsExclude?.length}>
+              <summary className="small">Sauf ce qui est déjà dans… {excludedCount(rule.playlistsExclude)}</summary>
+              <ChipSelect options={playlists} selected={rule.playlistsExclude ?? []} onChange={(v) => set({ playlistsExclude: list(v) })} placeholder="Playlist à éviter…" maxSuggestions={5} />
+            </details>
+          </Section>
+        )}
 
         <Section title="Époque & historique">
           <RangeField
@@ -303,6 +352,7 @@ export default function Builder({ initialRule, editing, onCancelEdit }: { initia
           <RangeField label="Positivité" min={0} max={1} step={0.05} value={rule.valence} onChange={(valence) => set({ valence })} hint="0 = triste/sombre, 100 = joyeux" />
           <RangeField label="Dansabilité" min={0} max={1} step={0.05} value={rule.danceability} onChange={(danceability) => set({ danceability })} />
           <RangeField label="Acoustique" min={0} max={1} step={0.05} value={rule.acousticness} onChange={(acousticness) => set({ acousticness })} />
+          <RangeField label="Instrumental" min={0} max={1} step={0.05} value={rule.instrumentalness} onChange={(instrumentalness) => set({ instrumentalness })} hint="au-delà de 50 : probablement sans voix" />
           <RangeField label="Tempo" min={50} max={200} step={1} format={(v) => `${v} BPM`} value={rule.tempo} onChange={(tempo) => set({ tempo })} />
           <label className="field">
             <span>Contenu explicite</span>
@@ -336,6 +386,64 @@ export default function Builder({ initialRule, editing, onCancelEdit }: { initia
         defaultName={editingName ?? presetName}
         onReroll={() => set({ seed: Math.floor(Math.random() * 1e9) })}
       />
+    </div>
+  );
+}
+
+const excludedCount = (...lists: (unknown[] | undefined)[]) => {
+  const n = lists.reduce((s, l) => s + (l?.length ?? 0), 0);
+  return n ? `(${n})` : '';
+};
+
+const FLOWS: { id: Stage['flow']; label: string }[] = [
+  { id: 'up', label: 'monte' },
+  { id: 'mix', label: 'reste stable' },
+  { id: 'down', label: 'descend' },
+];
+
+/** Étapes d'une playlist : nom, durée, énergie, et comment elle évolue. */
+function StageEditor({ stages, onChange }: { stages: Stage[]; onChange: (s: Stage[]) => void }) {
+  const patch = (i: number, p: Partial<Stage>) => onChange(stages.map((s, j) => (j === i ? { ...s, ...p } : s)));
+  const total = stages.reduce((s, x) => s + x.minutes, 0);
+  return (
+    <div className="stages">
+      {stages.map((s, i) => (
+        <div key={i} className="stage">
+          <div className="row">
+            <input value={s.label} onChange={(e) => patch(i, { label: e.target.value })} aria-label={`Nom de l’étape ${i + 1}`} maxLength={30} />
+            <input
+              type="number"
+              min={2}
+              max={300}
+              value={s.minutes}
+              onChange={(e) => patch(i, { minutes: Math.max(1, Math.min(300, Number(e.target.value) || 10)) })}
+              aria-label={`Durée de l’étape ${i + 1} en minutes`}
+            />
+            <span className="small muted">min</span>
+            <button className="ghost small icon" onClick={() => onChange(stages.filter((_, j) => j !== i))} aria-label={`Retirer l’étape ${s.label}`}>
+              ✕
+            </button>
+          </div>
+          <RangeField label="Énergie" min={0} max={1} step={0.05} value={s.energy} onChange={(energy) => patch(i, { energy })} />
+          <RangeField label="Tempo" min={50} max={200} step={1} format={(v) => `${v} BPM`} value={s.tempo} onChange={(tempo) => patch(i, { tempo })} />
+          <label className="field">
+            <span>L’énergie</span>
+            <select value={s.flow} onChange={(e) => patch(i, { flow: e.target.value as Stage['flow'] })}>
+              {FLOWS.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      ))}
+      <div className="row">
+        <button className="ghost small" onClick={() => onChange([...stages, { label: `Étape ${stages.length + 1}`, minutes: 15, energy: [0.4, 0.8], flow: 'mix' }])}>
+          + Étape
+        </button>
+        <span className="muted small">{formatMinutes(total)} au total</span>
+      </div>
     </div>
   );
 }

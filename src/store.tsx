@@ -1,14 +1,19 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { logout as clearTokens, missingScopes } from './lib/auth';
+import { authorizedAt, hasScope, isSessionExpired, logout as clearTokens, missingScopes, onSessionExpired } from './lib/auth';
 import { withDefaults, type Automations, type JobKind, type Schedule } from './lib/automations';
 import { localPersistence, serverPersistence } from './lib/persistence';
 import * as remote from './lib/remote';
-import { SCOPES } from './lib/scopes';
+import { coverJpeg, defaultCover, type CoverSpec } from './lib/cover';
+import { describeExport, EXPORT_DOCS, mergeDoc, parseFullExport, type ExportDoc, type FullExport } from './lib/fullExport';
+import { fetchScrobbles, lastScrobble, playsFromScrobbles } from './lib/lastfm';
+import { applyLibraryOp, trackIdOf, type LibraryOp } from './lib/libraryOps';
+import { daysBeforeExpiry, requiredMissing } from './lib/scopes';
+import { decode, encode } from './lib/serialize';
 import { dedupeSongs, dedupeUris, SongSet, trackRef } from './lib/dedupe';
-import { newDiscoveryRecipe, refreshDiscovery, describeRefresh, type DiscoveryQuery } from './lib/discovery';
+import { applyRefresh, newDiscoveryRecipe, refreshDiscovery, describeRefresh, type DiscoveryQuery } from './lib/discovery';
 import { applyManualEdits } from './lib/editor';
 import { fetchArtistTags, fetchAudioFeatures } from './lib/enrich';
-import { defaultRule, livingRefresh } from './lib/generator';
+import { defaultRule, EmptyResultError, livingRefresh } from './lib/generator';
 import { emptyHistory, mergePlays, playsFromApi, readExportFiles, type HistoryStore, type RawPlay } from './lib/history';
 import { mostPlayedIds } from './lib/historyStats';
 import { HttpError, isAbort } from './lib/http';
@@ -17,8 +22,8 @@ import type { Recommendation } from './lib/recommend';
 import type { TasteCard } from './lib/social';
 import * as sp from './lib/spotify';
 import { syncLibrary } from './lib/sync';
-import { sameSnapshot, snapshot } from './lib/tools';
-import type { FeatureStore, Library, PlaylistBackup, Rule, SavedPlaylist, Settings, TagStore } from './lib/types';
+import { addBackup, backupOf, hasLocalFiles, restorableUris, snapshot } from './lib/tools';
+import type { FeatureStore, Library, PlaylistBackup, Rule, SavedPlaylist, Settings, TagStore, Track } from './lib/types';
 
 export interface TaskState {
   kind: 'sync' | 'enrich';
@@ -43,10 +48,16 @@ interface Store {
   task: TaskState | null;
   error: string | null;
   notice: string | null;
+  /** Il faut se reconnecter : session expirée, ou autorisations manquantes. */
   needsReauth: boolean;
+  /** Connexion Spotify : expirée, ou nombre de jours restants quand on connaît la date de connexion. */
+  session: { expired: boolean; daysLeft?: number };
+  /** Dernière erreur signalée par le worker d'enregistrement des écoutes. */
+  workerError: string | null;
   /** Incrémenté après chaque commande de lecture, pour que la barre de lecture se rafraîchisse. */
   playerTick: number;
   artistName: (id: string) => string;
+  playlistName: (id: string) => string | undefined;
   sync: () => Promise<void>;
   enrich: () => Promise<void>;
   cancel: () => void;
@@ -66,11 +77,18 @@ interface Store {
   /** Supprime une playlist de Spotify (et de Sillon), après une sauvegarde de son contenu. */
   deletePlaylist: (id: string) => Promise<void>;
   updateSavedRule: (id: string, rule: Rule) => void;
-  likeTracks: (trackIds: string[]) => Promise<void>;
+  /** `tracks` : infos des titres absents de la bibliothèque (lecteur, découvertes), pour les y ajouter. */
+  likeTracks: (trackIds: string[], tracks?: Track[]) => Promise<void>;
+  unlikeTracks: (trackIds: string[]) => Promise<void>;
   followArtists: (artistIds: string[]) => Promise<void>;
   /** Ajoute les titres absents de la playlist (ni le même titre, ni une autre version) ; renvoie le nombre ajouté. */
-  addToPlaylist: (playlistId: string, trackIds: string[]) => Promise<number>;
-  rewritePlaylist: (playlistId: string, trackIds: string[], reason: string) => Promise<void>;
+  addToPlaylist: (playlistId: string, trackIds: string[], tracks?: Track[]) => Promise<number>;
+  /** Transforme sur place le contenu d'une playlist, relu sur Spotify juste avant et sauvegardé. */
+  rewritePlaylist: (playlistId: string, transform: (entries: sp.PlaylistEntry[]) => sp.PlaylistEntry[], reason: string) => Promise<void>;
+  /** Pose une pochette dessinée par Sillon. */
+  setCover: (playlistId: string, cover: CoverSpec) => Promise<void>;
+  /** L'envoi de pochettes demande une autorisation que les anciennes connexions n'ont pas. */
+  canSetCover: boolean;
   createBackup: () => Promise<void>;
   restoreFromBackup: (backupId: string, playlistId: string) => Promise<void>;
   savePlaylistEdit: (p: PlaylistEdit) => Promise<void>;
@@ -79,6 +97,11 @@ interface Store {
   openEditor: (playlistId: string | null) => void;
   importHistory: (files: FileList | File[]) => Promise<{ added: number; skipped: string[] }>;
   pullWorker: (quiet?: boolean) => Promise<number>;
+  importLastfm: () => Promise<void>;
+  /** Mode navigateur : toutes les données dans un seul JSON. */
+  exportFull: () => Promise<string>;
+  /** Restaure un export complet ; `otherUser` s'il vient d'un autre compte (à confirmer avec `force`). */
+  restoreFull: (text: string, force?: boolean) => Promise<{ restored: string } | { otherUser: string }>;
   clearHistory: () => Promise<void>;
   addFriend: (card: TasteCard) => void;
   removeFriend: (name: string, createdAt: string) => void;
@@ -163,10 +186,22 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
   const historyRef = useRef<HistoryStore | null>(null);
   const savedRef = useRef<SavedPlaylist[]>([]);
   savedRef.current = saved;
+  const backupsRef = useRef<PlaylistBackup[]>([]);
+  const automationsRef = useRef(automations);
+  automationsRef.current = automations;
+  const [expired, setExpired] = useState(() => (server ? !!server.user?.needsReauth : isSessionExpired()));
+  const [workerError, setWorkerError] = useState<string | null>(null);
+
+  // Session expirée pendant l'utilisation : le bandeau de reconnexion apparaît tout de suite.
+  useEffect(() => (server ? remote.onServerReauth(() => setExpired(true)) : onSessionExpired(() => setExpired(true))), [server]);
 
   const setLibrary = (lib: Library | null) => {
     libRef.current = lib;
     setLibraryState(lib);
+  };
+  const setBackupsState = (list: PlaylistBackup[]) => {
+    backupsRef.current = list;
+    setBackups(list);
   };
   const setHistoryState = (h: HistoryStore | null) => {
     historyRef.current = h;
@@ -180,19 +215,18 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
     features: (v: FeatureStore | undefined) => setFeatures(v ?? {}),
     saved: (v: SavedPlaylist[] | undefined) => setSaved(v ?? []),
     history: (v: HistoryStore | undefined) => setHistoryState(v ?? null),
-    backups: (v: PlaylistBackup[] | undefined) => setBackups(v ?? []),
+    backups: (v: PlaylistBackup[] | undefined) => setBackupsState(v ?? []),
     friends: (v: TasteCard[] | undefined) => setFriends(v ?? []),
     settings: (v: Partial<Settings> | undefined) => setSettings({ ...DEFAULT_SETTINGS, ...(v ?? {}) }),
     automations: (v: Partial<Automations> | undefined) => setAutomations(withDefaults(v)),
   };
 
+  const saveNow = async <T,>(key: string, value: T, rebase?: (fresh: T | undefined) => T) => {
+    const r = await persist.save(key, value, rebase);
+    if (r.replaced !== undefined) (setters[key] as (v: T) => void)?.(r.replaced);
+  };
   const save = <T,>(key: string, value: T, rebase?: (fresh: T | undefined) => T) => {
-    persist
-      .save(key, value, rebase)
-      .then((r) => {
-        if (r.replaced !== undefined) (setters[key] as (v: T) => void)?.(r.replaced);
-      })
-      .catch((e) => setError(message(e)));
+    saveNow(key, value, rebase).catch((e) => setError(message(e)));
   };
 
   const commitLibrary = (lib: Library, rebase?: (fresh: Library | undefined) => Library) => {
@@ -289,13 +323,19 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
       return next;
     });
 
-  const addBackup = (list: PlaylistBackup[], b: PlaylistBackup) => (list[0] && sameSnapshot(list[0], b) ? list : [b, ...list].slice(0, MAX_BACKUPS));
-  const pushBackup = (b: PlaylistBackup) =>
-    setBackups((prev) => {
-      const next = addBackup(prev, b);
-      if (next !== prev) save('backups', next, (fresh) => addBackup(fresh ?? [], b));
-      return next;
-    });
+  // En mode serveur, c'est la rétention choisie dans les automatisations qui s'applique.
+  const backupsToKeep = () => (persist.server ? automationsRef.current.backups.keep : MAX_BACKUPS);
+  /** Enregistre une sauvegarde. À attendre avant toute écriture sur Spotify : si elle échoue, rien ne doit être modifié. */
+  const pushBackup = async (b: PlaylistBackup) => {
+    const next = addBackup(backupsRef.current, b, backupsToKeep());
+    if (next === backupsRef.current) return;
+    setBackupsState(next);
+    try {
+      await saveNow('backups', next, (fresh) => addBackup(fresh ?? [], b, backupsToKeep()));
+    } catch (e) {
+      throw new Error(`Sauvegarde impossible, rien n’a été modifié : ${message(e)}`);
+    }
+  };
 
   const updateAutomations = (fn: (a: Automations) => Automations) =>
     setAutomations((prev) => {
@@ -327,8 +367,10 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
 
   const mergeIntoHistory = (plays: RawPlay[], files: string[] = []) => {
     const before = historyRef.current?.ts.length ?? 0;
-    const next = mergePlays(historyRef.current ?? emptyHistory(), plays, files);
-    commitHistory(next);
+    const base = historyRef.current ?? emptyHistory();
+    const next = mergePlays(base, plays, files);
+    // Rien de neuf : inutile de réécrire plusieurs Mo et de recalculer les statistiques.
+    if (next !== base) commitHistory(next);
     return next.ts.length - before;
   };
 
@@ -344,9 +386,13 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
       const added = mergeIntoHistory(
         json.plays.map(([ts, uri, name, artist, album, ms]) => ({ ts, uri, name, artist, album, ms, flags: 4 })),
       );
+      // Le worker continue de répondre même s'il n'arrive plus à relever les écoutes : on lit son état.
+      const status = await fetch(`${settings.workerUrl.replace(/\/$/, '')}/`).then((r) => r.json() as Promise<{ lastError?: string | null }>).catch(() => null);
+      setWorkerError(status?.lastError ?? null);
       if (!quiet) setNotice(`Worker : ${added} nouvelle(s) écoute(s) ajoutée(s).`);
       return added;
     } catch (e) {
+      setWorkerError(message(e));
       if (!quiet) setError(message(e));
       return 0;
     }
@@ -355,12 +401,12 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
   const sync = () =>
     persist.server ? runServerJob('sync').catch((e) => setError(message(e))) : run('sync', async (signal) => {
       const lib = await syncLibrary(
-        { excludePlaylistIds: new Set(saved.map((s) => s.spotifyId)) },
+        { excludePlaylistIds: new Set(saved.map((s) => s.spotifyId)), previous: libRef.current },
         (p) => setTask({ kind: 'sync', ...p }),
         signal,
       );
       commitLibrary(lib);
-      pushBackup(snapshot(lib));
+      await pushBackup(snapshot(lib));
       // Les 50 dernières écoutes viennent compléter l'historique à chaque synchro.
       mergeIntoHistory(playsFromApi(await sp.getRecentlyPlayed(signal)));
       await pullWorker(true);
@@ -439,23 +485,39 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
       isPublic,
     };
     updateSaved((prev) => [entry, ...prev]);
+    await autoCover(created.id, name);
     return entry;
   };
 
-  /** Sauvegarde le contenu d'une playlist, lu sur Spotify s'il n'est pas synchronisé (playlists Sillon). */
-  const backupPlaylist = async (id: string, name: string, label: string) => {
-    let trackIds = libRef.current?.playlistItems?.[id];
-    if (!trackIds) {
-      try {
-        trackIds = (await sp.getPlaylistEntries(id)).filter((e) => e.kind === 'track' && e.id).map((e) => e.id!);
-      } catch {
-        return;
-      }
+  // ---- Pochettes ----
+
+  const canSetCover = server ? !!serverScope?.split(' ').includes('ugc-image-upload') : hasScope('ugc-image-upload');
+  const setCover: Store['setCover'] = async (id, cover) => {
+    await sp.uploadPlaylistCover(id, coverJpeg(cover));
+    setNotice('Pochette envoyée : Spotify met parfois une minute à l’afficher.');
+  };
+  /** Pochette à la création, si l'option est active. Un échec ne remet pas en cause la playlist. */
+  const autoCover = async (id: string, name: string) => {
+    if (!settings.autoCover || !canSetCover) return;
+    try {
+      await sp.uploadPlaylistCover(id, coverJpeg(defaultCover(name)));
+    } catch (e) {
+      setError(`Playlist créée, mais sans sa pochette : ${message(e)}`);
     }
-    pushBackup({ id: `b${Date.now()}`, createdAt: new Date().toISOString(), label, playlists: [{ id, name, trackIds }] });
+  };
+
+  /**
+   * Sauvegarde le contenu réel d'une playlist, lu sur Spotify. Toute erreur remonte : sans sauvegarde,
+   * l'appelant ne doit ni réécrire ni supprimer. Renvoie le contenu lu.
+   */
+  const backupPlaylist = async (id: string, name: string, label: string, auto = false) => {
+    const entries = await sp.getPlaylistEntries(id);
+    if (entries.length) await pushBackup(backupOf(id, name, entries.map((e) => e.uri), label, auto));
+    return entries;
   };
 
   const updateLivingPlaylist: Store['updateLivingPlaylist'] = async (id, { name, description, isPublic, tracks, rule, pool }) => {
+    if (!tracks.length) throw new Error('Aucun titre ne correspond : la playlist est laissée telle quelle.');
     const prev = saved.find((s) => s.spotifyId === id);
     const fullName = `${settings.playlistPrefix}${name}`.slice(0, 100);
     await backupPlaylist(id, prev?.name ?? fullName, `avant modification de « ${prev?.name ?? fullName} »`);
@@ -479,15 +541,18 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
 
   const deletePlaylist = async (id: string) => {
     const name = saved.find((s) => s.spotifyId === id)?.name ?? libRef.current?.playlists.find((p) => p.id === id)?.name ?? 'Playlist';
-    await backupPlaylist(id, name, `avant suppression de « ${name} »`);
+    let saveable = true;
+    try {
+      await backupPlaylist(id, name, `avant suppression de « ${name} »`);
+    } catch (e) {
+      // Déjà disparue de Spotify : rien à sauvegarder. Toute autre erreur annule la suppression.
+      if (!(e instanceof HttpError) || e.status !== 404) throw new Error(`« ${name} » n’a pas été supprimée, faute d’avoir pu la sauvegarder : ${message(e)}`);
+      saveable = false;
+    }
     await sp.deletePlaylist(id);
     updateSaved((prev) => prev.filter((s) => s.spotifyId !== id));
-    patchLibrary((l) => {
-      l.playlists = l.playlists.filter((p) => p.id !== id);
-      for (const tid of l.playlistItems?.[id] ?? []) if (l.tracks[tid]) l.tracks[tid].playlists = l.tracks[tid].playlists.filter((p) => p !== id);
-      if (l.playlistItems) delete l.playlistItems[id];
-    });
-    setNotice(`« ${name} » supprimée (récupérable depuis Ranger › Sauvegardes).`);
+    patchLibrary({ op: 'playlistDelete', id });
+    setNotice(`« ${name} » supprimée${saveable ? ' (récupérable depuis Ranger › Sauvegardes)' : ''}.`);
   };
 
   /** Référence d'un titre connu de la bibliothèque, pour reconnaître ses autres versions. */
@@ -500,6 +565,7 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
     const list = opts?.exact ? uris : dedupeUris(uris, refOfUri);
     const created = await sp.createPlaylist(`${settings.playlistPrefix}${name}`.slice(0, 100), description.slice(0, 300), settings.publicByDefault);
     await sp.setPlaylistItems(created.id, list);
+    await autoCover(created.id, name);
     return { id: created.id, count: list.length };
   };
 
@@ -513,11 +579,17 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
 
   /** Découvertes, navigateur : met à jour la playlist et mémorise la recette. */
   const updateDiscoveryLocal = async (s: SavedPlaylist, mode: 'auto' | 'refresh' | 'renew', liked?: Set<string>) => {
-    const r = await refreshDiscovery(s, { ...discoveryCtx(), liked }, mode);
+    const r = await refreshDiscovery(
+      s,
+      {
+        ...discoveryCtx(),
+        liked,
+        beforeWrite: (uris) => (uris.length ? pushBackup(backupOf(s.spotifyId, s.name, uris, `avant mise à jour de « ${s.name} »`, true)) : undefined),
+      },
+      mode,
+    );
     if (r) {
-      updateSaved((prev) =>
-        prev.map((x) => (x.spotifyId === s.spotifyId ? { ...x, discovery: r.discovery, trackCount: r.trackCount, updatedAt: r.updatedAt } : x)),
-      );
+      updateSaved((prev) => prev.map((x) => (x.spotifyId === s.spotifyId ? applyRefresh(x, r) : x)));
     }
     return r;
   };
@@ -529,7 +601,9 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
       setNotice(`« ${s.name} » : ${describeRefresh(await updateDiscoveryLocal(s, 'refresh'))}.`);
       return;
     }
+    // Lève une erreur si plus rien ne correspond : la playlist garde alors son contenu.
     const { rule, uris } = livingRefresh(index, s);
+    await backupPlaylist(s.spotifyId, s.name, `avant actualisation de « ${s.name} »`, true);
     await sp.setPlaylistItems(s.spotifyId, uris);
     updateSaved((prev) =>
       prev.map((x) => (x.spotifyId === s.spotifyId ? { ...x, rule, updatedAt: new Date().toISOString(), trackCount: uris.length } : x)),
@@ -563,6 +637,7 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
       discovery: newDiscoveryRecipe(query, size, recos),
     };
     updateSaved((prev) => [entry, ...prev]);
+    await autoCover(created.id, name);
     setNotice(`Playlist « ${fullName} » créée (${recos.length} titres) : tu la retrouves dans Mes playlists.`);
     return entry;
   };
@@ -576,6 +651,7 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
     const changed =
       query.source !== d.source ||
       query.unknownArtistsOnly !== d.unknownArtistsOnly ||
+      (query.depth ?? 'balanced') !== (d.depth ?? 'balanced') ||
       (query.genres ?? []).join() !== (d.genres ?? []).join() ||
       (query.artists ?? []).join() !== (d.artists ?? []).join() ||
       query.playlistId !== d.playlistId;
@@ -645,15 +721,20 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
     const limit = Date.now() - settings.autoRefreshDays * 86_400_000;
     const stale = saved.filter((s) => !s.discovery && Date.parse(s.updatedAt) < limit);
     (async () => {
+      let done = 0;
+      const failed: string[] = [];
       for (const s of stale) {
         try {
           await refreshSaved(s);
+          done++;
         } catch (e) {
-          setError(message(e));
-          return;
+          failed.push(message(e));
+          // Une recette qui ne trouve plus rien ne doit pas bloquer les autres ; une panne, si.
+          if (!(e instanceof EmptyResultError)) break;
         }
       }
-      if (stale.length) setNotice(`${stale.length} playlist(s) vivante(s) actualisée(s) automatiquement.`);
+      if (failed.length) setError(failed.join(' '));
+      if (done) setNotice(`${done} playlist(s) vivante(s) actualisée(s) automatiquement.`);
     })();
   }, [ready, index]);
 
@@ -670,83 +751,77 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
 
   // ---- Actions sur la bibliothèque (mise à jour locale optimiste après succès de l'API) ----
 
-  const patchLibrary = (fn: (lib: Library) => void) => {
+  const patchLibrary = (op: LibraryOp) => {
     const current = libRef.current;
     if (!current) return;
-    const apply = (base: Library) => {
-      const next: Library = structuredClone(base);
-      fn(next);
-      return next;
-    };
-    commitLibrary(apply(current), (fresh) => apply(fresh ?? current));
+    const next = applyLibraryOp(current, op);
+    setLibrary(next);
+    // Seule l'opération part au serveur (la bibliothèque pèse plusieurs Mo).
+    persist.patchLibrary(op, next).catch((e) => setError(message(e)));
   };
 
-  const likeTracks = async (trackIds: string[]) => {
+  const likeTracks = async (trackIds: string[], tracks?: Track[]) => {
     await sp.saveToLibrary(trackIds.map((id) => `spotify:track:${id}`));
-    const now = new Date().toISOString();
-    patchLibrary((lib) => trackIds.forEach((id) => lib.tracks[id] && (lib.tracks[id].likedAt ??= now)));
+    patchLibrary({ op: 'like', ids: trackIds, at: new Date().toISOString(), tracks });
     purgeDiscoveriesFor(trackIds);
+  };
+
+  const unlikeTracks = async (trackIds: string[]) => {
+    await sp.removeFromLibrary(trackIds.map((id) => `spotify:track:${id}`));
+    patchLibrary({ op: 'unlike', ids: trackIds });
   };
 
   const followArtists = async (artistIds: string[]) => {
     await sp.saveToLibrary(artistIds.map((id) => `spotify:artist:${id}`));
-    patchLibrary((lib) => artistIds.forEach((id) => lib.artists[id] && (lib.artists[id].followed = true)));
+    patchLibrary({ op: 'follow', ids: artistIds });
   };
 
-  const addToPlaylist = async (playlistId: string, ids: string[]) => {
+  const addToPlaylist = async (playlistId: string, ids: string[], tracks?: Track[]) => {
     const lib = libRef.current;
     // Déjà présents (contenu connu si la playlist est synchronisée) : on ne les rajoute pas.
     const present = new SongSet();
     const presentIds = new Set(lib?.playlistItems?.[playlistId] ?? []);
     for (const id of presentIds) if (lib?.tracks[id]) present.add(trackRef(lib.tracks[id]));
+    const info = new Map((tracks ?? []).map((t) => [t.id, t]));
     const trackIds = dedupeSongs(
       [...new Set(ids)].filter((id) => !presentIds.has(id)),
-      (id) => (lib?.tracks[id] ? trackRef(lib.tracks[id]) : undefined),
+      (id) => {
+        const t = lib?.tracks[id] ?? info.get(id);
+        return t ? trackRef(t) : undefined;
+      },
       present,
     ).kept;
     if (!trackIds.length) return 0;
     await sp.addPlaylistItems(playlistId, trackIds.map((id) => `spotify:track:${id}`));
-    patchLibrary((lib) => {
-      lib.playlistItems ??= {};
-      lib.playlistItems[playlistId] = [...(lib.playlistItems[playlistId] ?? []), ...trackIds];
-      for (const id of trackIds) {
-        const t = lib.tracks[id];
-        if (t && !t.playlists.includes(playlistId)) t.playlists.push(playlistId);
-      }
-      const meta = lib.playlists.find((p) => p.id === playlistId);
-      if (meta) meta.trackCount += trackIds.length;
-    });
+    patchLibrary({ op: 'playlistAdd', id: playlistId, ids: trackIds, tracks });
     return trackIds.length;
   };
 
-  /** Remplace le contenu d'une playlist, après une sauvegarde automatique. */
-  const rewritePlaylist = async (playlistId: string, trackIds: string[], reason: string) => {
-    const lib = libRef.current;
-    if (!lib) return;
-    pushBackup({ ...snapshot(lib), id: `b${Date.now()}`, createdAt: new Date().toISOString() });
-    await sp.setPlaylistItems(playlistId, trackIds.map((id) => `spotify:track:${id}`));
-    patchLibrary((l) => {
-      l.playlistItems ??= {};
-      const before = new Set(l.playlistItems[playlistId] ?? []);
-      l.playlistItems[playlistId] = trackIds;
-      const after = new Set(trackIds);
-      for (const id of before) if (!after.has(id) && l.tracks[id]) l.tracks[id].playlists = l.tracks[id].playlists.filter((p) => p !== playlistId);
-      for (const id of after) if (l.tracks[id] && !l.tracks[id].playlists.includes(playlistId)) l.tracks[id].playlists.push(playlistId);
-      const meta = l.playlists.find((p) => p.id === playlistId);
-      if (meta) meta.trackCount = trackIds.length;
-    });
+  /** Transforme une playlist sur place. Tout part du contenu réel : la dernière synchro peut dater. */
+  const rewritePlaylist: Store['rewritePlaylist'] = async (playlistId, transform, reason) => {
+    const entries = await sp.getPlaylistEntries(playlistId);
+    if (hasLocalFiles(entries)) {
+      throw new Error('Cette playlist contient des fichiers locaux, que l’API Spotify ne sait pas réécrire : ils seraient perdus. Rien n’a été modifié.');
+    }
+    const before = entries.map((e) => e.uri);
+    const uris = transform(entries).map((e) => e.uri);
+    if (!uris.length && before.length) throw new Error('Le résultat serait vide : rien n’a été modifié.');
+    if (uris.join() === before.join()) {
+      patchLibrary({ op: 'playlistContent', id: playlistId, uris });
+      setNotice('Rien à changer : la playlist est déjà comme ça sur Spotify.');
+      return;
+    }
+    const name = libRef.current?.playlists.find((p) => p.id === playlistId)?.name ?? savedRef.current.find((s) => s.spotifyId === playlistId)?.name ?? 'Playlist';
+    await pushBackup(backupOf(playlistId, name, before, `avant modification de « ${name} »`));
+    await sp.setPlaylistItems(playlistId, uris);
+    patchLibrary({ op: 'playlistContent', id: playlistId, uris });
     setNotice(`${reason} (une sauvegarde a été faite juste avant).`);
   };
 
   const createBackup = async () => {
     const lib = libRef.current;
     if (!lib) return;
-    const b = snapshot(lib);
-    setBackups((prev) => {
-      const next = [b, ...prev].slice(0, MAX_BACKUPS);
-      save('backups', next, (fresh) => [b, ...(fresh ?? [])].slice(0, MAX_BACKUPS));
-      return next;
-    });
+    await pushBackup(snapshot(lib));
     setNotice('Sauvegarde créée.');
   };
 
@@ -755,24 +830,28 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
     const p = b?.playlists.find((x) => x.id === playlistId);
     const lib = libRef.current;
     if (!p || !lib) return;
-    if (lib.playlists.some((x) => x.id === playlistId)) {
-      await rewritePlaylist(playlistId, p.trackIds, `« ${p.name} » restaurée`);
-      return;
-    }
-    const recreate = async () => {
-      await createSimplePlaylist(`${p.name} (restaurée)`, `Restaurée par Sillon depuis la sauvegarde du ${new Date(b!.createdAt).toLocaleString('fr-FR')}`, p.trackIds.map((t) => `spotify:track:${t}`), { exact: true });
-      setNotice(`« ${p.name} » recréée (${p.trackIds.length} titres). Resynchronise pour la voir.`);
+    const { uris, locals } = restorableUris(p);
+    const lost = locals ? ` ${locals} fichier(s) local(aux) à remettre à la main dans l’app Spotify.` : '';
+    if (!uris.length) throw new Error('Cette sauvegarde ne contient aucun titre que l’API Spotify sache remettre.');
+    const recreate = async (why = '') => {
+      await createSimplePlaylist(`${p.name} (restaurée)`, `Restaurée par Sillon depuis la sauvegarde du ${new Date(b!.createdAt).toLocaleString('fr-FR')}`, uris, { exact: true });
+      setNotice(`« ${p.name} » recréée (${uris.length} titres).${why}${lost} Resynchronise pour la voir.`);
     };
     // Ni synchronisée ni gérée par Sillon : supprimée entre-temps. La réécrire la laisserait invisible.
-    if (!saved.some((s) => s.spotifyId === playlistId)) return recreate();
-    // Playlist Sillon (hors synchro) : on tente de la réécrire, sinon on la recrée.
+    if (!lib.playlists.some((x) => x.id === playlistId) && !saved.some((s) => s.spotifyId === playlistId)) return recreate();
+    let entries: sp.PlaylistEntry[];
     try {
-      await sp.setPlaylistItems(playlistId, p.trackIds.map((t) => `spotify:track:${t}`));
-      setNotice(`« ${p.name} » restaurée.`);
+      entries = await sp.getPlaylistEntries(playlistId);
     } catch (e) {
       if (!(e instanceof HttpError) || (e.status !== 404 && e.status !== 403)) throw e;
-      await recreate();
+      return recreate();
     }
+    // Des fichiers locaux seraient effacés par la réécriture : on restaure à côté.
+    if (hasLocalFiles(entries)) return recreate(' L’originale contient des fichiers locaux : elle n’a pas été touchée.');
+    await pushBackup(backupOf(playlistId, p.name, entries.map((e) => e.uri), `avant restauration de « ${p.name} »`));
+    await sp.setPlaylistItems(playlistId, uris);
+    patchLibrary({ op: 'playlistContent', id: playlistId, uris });
+    setNotice(`« ${p.name} » restaurée (l’état précédent est sauvegardé).${lost}`);
   };
 
   const savePlaylistEdit = async (e: PlaylistEdit) => {
@@ -781,33 +860,18 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
     if (!e.force && current.snapshot_id !== e.before.snapshotId) {
       throw new PlaylistConflictError('Cette playlist a été modifiée ailleurs depuis que tu l’as ouverte.');
     }
-    const idOf = (uri: string) => uri.match(/^spotify:track:(.+)$/)?.[1];
-    const beforeIds = e.before.uris.map(idOf).filter((x): x is string => !!x);
-    const afterIds = e.uris.map(idOf).filter((x): x is string => !!x);
-    pushBackup({
-      id: `b${Date.now()}`,
-      createdAt: new Date().toISOString(),
-      label: `avant modification de « ${e.before.name} »`,
-      playlists: [{ id: e.id, name: e.before.name, trackIds: beforeIds }],
-    });
+    const beforeIds = e.before.uris.map(trackIdOf).filter((x): x is string => !!x);
+    const afterIds = e.uris.map(trackIdOf).filter((x): x is string => !!x);
+    const label = `avant modification de « ${e.before.name} »`;
+    // Écrasement assumé d'une version modifiée ailleurs : c'est elle qu'il faut pouvoir retrouver.
+    if (current.snapshot_id !== e.before.snapshotId) await backupPlaylist(e.id, e.before.name, label);
+    else await pushBackup(backupOf(e.id, e.before.name, e.before.uris, label));
     if (e.name !== e.before.name || e.description !== e.before.description) {
       await sp.updatePlaylistDetails(e.id, e.name, e.description);
     }
     if (e.uris.join() !== e.before.uris.join()) await sp.setPlaylistItems(e.id, e.uris);
 
-    patchLibrary((l) => {
-      const meta = l.playlists.find((p) => p.id === e.id);
-      if (meta) {
-        meta.name = e.name;
-        meta.trackCount = e.uris.length;
-      }
-      if (l.playlistItems?.[e.id]) {
-        l.playlistItems[e.id] = afterIds;
-        const after = new Set(afterIds);
-        for (const id of beforeIds) if (!after.has(id) && l.tracks[id]) l.tracks[id].playlists = l.tracks[id].playlists.filter((p) => p !== e.id);
-        for (const id of afterIds) if (l.tracks[id] && !l.tracks[id].playlists.includes(e.id)) l.tracks[id].playlists.push(e.id);
-      }
-    });
+    patchLibrary({ op: 'playlistContent', id: e.id, uris: e.uris, name: e.name });
     // Playlist vivante : les retouches deviennent des épinglés / exclus, pour survivre aux actualisations.
     updateSaved((prev) =>
       prev.map((s) =>
@@ -832,6 +896,59 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
     const added = mergeIntoHistory(plays, names);
     setNotice(`${added.toLocaleString('fr-FR')} écoutes importées depuis ${names.length} fichier(s).`);
     return { added, skipped };
+  };
+
+  const importLastfm = async () => {
+    const user = settings.lastfmUser?.trim();
+    if (!user) throw new Error('Indique ton pseudo Last.fm.');
+    if (persist.server) return runServerJob('lastfm');
+    if (!settings.lastfmKey) throw new Error('Il faut une clé API Last.fm (Réglages › Source des genres).');
+    await run('sync', async (signal) => {
+      const scrobbles = await fetchScrobbles(
+        { user, key: settings.lastfmKey, since: lastScrobble(historyRef.current) },
+        (label, done, total) => setTask({ kind: 'sync', label, done, total }),
+        signal,
+      );
+      const added = mergeIntoHistory(playsFromScrobbles(scrobbles, historyRef.current, libRef.current));
+      setNotice(`Last.fm : ${added.toLocaleString('fr-FR')} écoute(s) ajoutée(s) sur ${scrobbles.length.toLocaleString('fr-FR')} scrobbles (le reste était déjà connu).`);
+    });
+  };
+
+  // ---- Export complet ----
+
+  const exportFull = async () => {
+    const docs: FullExport['docs'] = {};
+    for (const key of EXPORT_DOCS) {
+      const v = key === 'settings' ? settings : await persist.load(key);
+      if (v !== undefined && v !== null) docs[key] = v;
+    }
+    return encode({ app: 'sillon', format: 1, exportedAt: new Date().toISOString(), user: libRef.current?.user.id ?? '', docs } satisfies FullExport);
+  };
+
+  const restoreFull: Store['restoreFull'] = async (text, force = false) => {
+    if (persist.server) {
+      const r = await remote.restoreFull(text, force);
+      if ('restored' in r) await reloadChanged();
+      return r;
+    }
+    let json: unknown;
+    try {
+      json = decode(text);
+    } catch {
+      throw new Error('Ce fichier n’est pas du JSON.');
+    }
+    const data = parseFullExport(json);
+    const me = libRef.current?.user.id;
+    if (data.user && me && data.user !== me && !force) return { otherUser: data.user };
+    const merged = await Promise.all(
+      (Object.entries(data.docs) as [ExportDoc, unknown][]).map(async ([key, value]) => [key, mergeDoc(key, key === 'settings' ? settings : await persist.load(key), value)] as const),
+    );
+    for (const [key, value] of merged) {
+      if (key === 'settings') localStorage.setItem(K_SETTINGS, JSON.stringify(value));
+      else await persist.save(key, value);
+      (setters[key] as ((v: unknown) => void) | undefined)?.(value);
+    }
+    return { restored: describeExport(data) };
   };
 
   const clearHistory = async () => {
@@ -885,7 +1002,7 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
     setFeatures({});
     setSaved([]);
     commitHistory(null);
-    setBackups([]);
+    setBackupsState([]);
     setFriends([]);
   };
 
@@ -912,9 +1029,14 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
     };
   }, [serverJobs]);
 
-  const needsReauth = server
-    ? !!server.user?.needsReauth || (serverScope !== null && SCOPES.some((sc) => !serverScope.split(' ').includes(sc)))
-    : missingScopes().length > 0;
+  const missing = server ? serverScope !== null && requiredMissing(serverScope).length > 0 : missingScopes().length > 0;
+  const loginDate = server ? server.user?.authorizedAt : authorizedAt();
+  const session = { expired, daysLeft: loginDate ? daysBeforeExpiry(loginDate) : undefined };
+  const needsReauth = expired || missing;
+  const playlistName = useCallback(
+    (id: string) => library?.playlists.find((p) => p.id === id)?.name ?? saved.find((s) => s.spotifyId === id)?.name,
+    [library, saved],
+  );
 
   const value: Store = {
     ready,
@@ -931,8 +1053,11 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
     error,
     notice,
     needsReauth,
+    session,
+    workerError,
     playerTick,
     artistName,
+    playlistName,
     sync,
     enrich,
     cancel,
@@ -947,9 +1072,12 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
     deletePlaylist,
     updateSavedRule,
     likeTracks,
+    unlikeTracks,
     followArtists,
     addToPlaylist,
     rewritePlaylist,
+    setCover,
+    canSetCover,
     createBackup,
     restoreFromBackup,
     savePlaylistEdit,
@@ -957,6 +1085,9 @@ export function StoreProvider({ children, onLogout, server = null }: { children:
     openEditor: (id) => setEditRequest(id ? { id, nonce: Date.now() } : null),
     importHistory,
     pullWorker,
+    importLastfm,
+    exportFull,
+    restoreFull,
     clearHistory,
     addFriend,
     removeFriend,

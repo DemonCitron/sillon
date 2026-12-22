@@ -6,6 +6,7 @@ import { SCOPES } from '../src/lib/scopes';
 import { setTokenSource } from '../src/lib/spotify';
 import { config, redirectUri } from './config';
 import { getUser, markNeedsReauth, saveTokens, upsertUser } from './db';
+import { notify } from './notify';
 
 const b64url = (buf: Buffer) => buf.toString('base64url');
 
@@ -105,7 +106,16 @@ export async function userAccessToken(userId: string, force = false): Promise<st
       })
       .catch((e: Error & { code?: string }) => {
         // Accès révoqué ou refresh token invalide : il faudra se reconnecter.
-        if (e.code === 'invalid_grant') markNeedsReauth(userId);
+        if (e.code === 'invalid_grant') {
+          markNeedsReauth(userId);
+          void notify(
+            userId,
+            'session',
+            'Sillon : reconnecte ton compte Spotify',
+            'La connexion a expiré (Spotify la limite à six mois) ou a été révoquée. Les tâches sont en pause jusqu’à ta reconnexion ; tes données restent en place.',
+          ).catch(() => undefined);
+          throw new Error('Session Spotify expirée : reconnecte-toi dans Sillon.');
+        }
         throw e;
       })
       .finally(() => refreshing.delete(userId));
