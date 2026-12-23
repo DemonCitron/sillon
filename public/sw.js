@@ -55,3 +55,38 @@ self.addEventListener('fetch', (e) => {
     );
   }
 });
+
+// Notifications envoyées par un serveur Sillon : sorties, playlists prêtes, bilan du mois…
+self.addEventListener('push', (e) => {
+  let m = {};
+  try {
+    m = e.data.json();
+  } catch {
+    // Message illisible : le navigateur exige quand même d'afficher quelque chose.
+  }
+  e.waitUntil(
+    self.registration.showNotification(m.title || 'Sillon', { body: m.body || '', icon: `${SCOPE}icon-192.png`, lang: 'fr', data: { url: m.url || SCOPE } }),
+  );
+});
+
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const url = new URL(e.notification.data?.url ?? SCOPE, location.origin);
+  e.waitUntil(
+    (async () => {
+      // Une page de Sillon : on reprend la fenêtre déjà ouverte. Une playlist : son lien s'ouvre dans Spotify.
+      if (url.origin === location.origin) {
+        const [page] = await self.clients.matchAll({ type: 'window' });
+        if (page) {
+          try {
+            await page.navigate(url.href);
+            return await page.focus();
+          } catch {
+            // Fenêtre pas encore reliée à ce service worker : on en ouvre une.
+          }
+        }
+      }
+      return self.clients.openWindow(url.href);
+    })(),
+  );
+});

@@ -32,29 +32,89 @@ export interface TrackListening {
   last: number;
 }
 
+/** Écoutes par titre de l'historique. Ne dépend que de lui : inutile de tout relire quand un like ou un genre change. */
+interface PlayCounts {
+  plays: Uint32Array;
+  withInfo: Uint32Array;
+  skips: Uint32Array;
+  first: Float64Array;
+  last: Float64Array;
+  names: string[];
+}
+const playCounts = new WeakMap<HistoryStore, PlayCounts>();
+
+function playCountsOf(h: HistoryStore): PlayCounts {
+  let c = playCounts.get(h);
+  if (c) return c;
+  const n = h.tracks.length;
+  c = {
+    plays: new Uint32Array(n),
+    withInfo: new Uint32Array(n),
+    skips: new Uint32Array(n),
+    first: new Float64Array(n),
+    last: new Float64Array(n),
+    names: h.tracks.map((t) => nameKey(t.artist, t.name)),
+  };
+  for (let i = 0; i < h.ts.length; i++) {
+    const t = h.track[i];
+    const noInfo = (h.flags[i] & FLAG_NO_DURATION) !== 0;
+    if (noInfo || h.ms[i] >= 30_000) c.plays[t]++;
+    if (!noInfo) {
+      c.withInfo[t]++;
+      if (h.flags[i] & FLAG_SKIPPED) c.skips[t]++;
+    }
+    // Les écoutes sont triées par date.
+    if (!c.first[t]) c.first[t] = h.ts[i];
+    c.last[t] = h.ts[i];
+  }
+  playCounts.set(h, c);
+  return c;
+}
+
+/** Le nom normalisé d'un titre ne change pas : gardé tant que le titre existe. */
+const trackNames = new WeakMap<Track, string>();
+const trackName = (t: Track) => {
+  let k = trackNames.get(t);
+  if (k === undefined) trackNames.set(t, (k = nameKey(t.artists[0]?.name ?? '', t.name)));
+  return k;
+};
+
 /** Agrège l'historique par titre de la bibliothèque (rattachement par id, sinon par artiste + titre). */
 export function listeningByTrack(lib: Library, h: HistoryStore): Map<string, TrackListening> {
+  const c = playCountsOf(h);
   const byName = new Map<string, string>();
-  for (const t of Object.values(lib.tracks)) byName.set(nameKey(t.artists[0]?.name ?? '', t.name), t.id);
-  const idOf = h.tracks.map((t) => (!t.key.startsWith('n:') && lib.tracks[t.key] ? t.key : byName.get(nameKey(t.artist, t.name))));
+  for (const t of Object.values(lib.tracks)) byName.set(trackName(t), t.id);
   const acc = new Map<string, { plays: number; withInfo: number; skips: number; first: number; last: number }>();
-  for (let i = 0; i < h.ts.length; i++) {
-    const id = idOf[h.track[i]];
-    if (!id) continue;
-    const e = acc.get(id) ?? { plays: 0, withInfo: 0, skips: 0, first: h.ts[i], last: h.ts[i] };
-    const noInfo = (h.flags[i] & FLAG_NO_DURATION) !== 0;
-    if (noInfo || h.ms[i] >= 30_000) e.plays++;
-    if (!noInfo) {
-      e.withInfo++;
-      if (h.flags[i] & FLAG_SKIPPED) e.skips++;
-    }
-    e.last = h.ts[i];
-    acc.set(id, e);
-  }
-  return new Map(
-    [...acc.entries()].map(([id, e]) => [id, { plays: e.plays, first: e.first, last: e.last, skipRate: e.withInfo >= 3 ? e.skips / e.withInfo : undefined }]),
-  );
+  h.tracks.forEach((t, i) => {
+    if (!c.last[i]) return;
+    const id = !t.key.startsWith('n:') && lib.tracks[t.key] ? t.key : byName.get(c.names[i]);
+    if (!id) return;
+    const e = acc.get(id);
+    if (!e) return void acc.set(id, { plays: c.plays[i], withInfo: c.withInfo[i], skips: c.skips[i], first: c.first[i], last: c.last[i] });
+    e.plays += c.plays[i];
+    e.withInfo += c.withInfo[i];
+    e.skips += c.skips[i];
+    e.first = Math.min(e.first, c.first[i]);
+    e.last = Math.max(e.last, c.last[i]);
+  });
+  return new Map([...acc].map(([id, e]) => [id, { plays: e.plays, first: e.first, last: e.last, skipRate: e.withInfo >= 3 ? e.skips / e.withInfo : undefined }]));
 }
+
+/** Ambiances d'un titre : elles ne dépendent que de son analyse sonore. */
+const moodCache = new WeakMap<AudioFeatures, { moods: Mood[]; scores: Record<Mood, number> }>();
+function moodsOf(f: AudioFeatures) {
+  let m = moodCache.get(f);
+  if (!m) moodCache.set(f, (m = { moods: moodsFromFeatures(f), scores: moodScores(f) }));
+  return m;
+}
+
+const profileCache = new WeakMap<string[], ArtistProfile>();
+function profileOf(tags: string[]) {
+  let p = profileCache.get(tags);
+  if (!p) profileCache.set(tags, (p = profileFromTags(tags)));
+  return p;
+}
+const NO_TAGS: string[] = [];
 
 export interface LibraryIndex {
   tracks: EnrichedTrack[];
@@ -74,8 +134,8 @@ export function buildIndex(lib: Library, tags: TagStore, features: FeatureStore,
   const artistProfiles = new Map<string, ArtistProfile>();
   let artistsTagged = 0;
   for (const a of Object.values(lib.artists)) {
-    const raw = tags[a.id]?.tags ?? a.spotifyGenres ?? [];
-    const profile = profileFromTags(raw);
+    const raw = tags[a.id]?.tags ?? a.spotifyGenres ?? NO_TAGS;
+    const profile = profileOf(raw);
     if (profile.genres.length) artistsTagged++;
     artistProfiles.set(a.id, profile);
   }
@@ -106,7 +166,7 @@ export function buildIndex(lib: Library, tags: TagStore, features: FeatureStore,
     let moodSource: EnrichedTrack['moodSource'] = 'none';
     if (f) {
       withFeatures++;
-      moods = moodsFromFeatures(f);
+      moods = moodsOf(f).moods;
       moodSource = 'audio';
     } else if (moodHints.size) {
       moods = [...moodHints];
@@ -136,7 +196,7 @@ export function buildIndex(lib: Library, tags: TagStore, features: FeatureStore,
       families,
       genres,
       moods,
-      moodScores: f ? moodScores(f) : undefined,
+      moodScores: f ? moodsOf(f).scores : undefined,
       moodSource,
       features: f,
       sources,

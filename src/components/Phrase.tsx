@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { chosen, defaultPhrase, phraseChoices, phraseRule, type Phrase, type SlotId } from '../lib/phrase';
+import { chosen, defaultPhrase, phraseChoices, phraseRule, tripMinutes, type Phrase, type SlotId } from '../lib/phrase';
 import type { Rule } from '../lib/types';
 import { useStore } from '../store';
 import PlaylistPreview from './PlaylistPreview';
@@ -40,12 +40,36 @@ export default function PhraseBuilder({ onMore }: { onMore: (r: Rule) => void })
             </button>
           );
         })}
+        {open === 'duration' && <Trip id={state.phrase.duration} onChange={(duration) => update({ ...state, phrase: { ...state.phrase, duration } })} />}
       </div>
       {choices.mood.length === 1 && <p className="muted small">Les ambiances apparaîtront ici dès que l’analyse de tes titres aura avancé.</p>}
-      <PlaylistPreview rule={rule} onReroll={() => update({ ...state, seed: Math.floor(Math.random() * 1e9) })} />
       <button className="link" onClick={() => onMore(rule)}>
         Plus de réglages : artistes, époque, tempo, ordre, étapes…
       </button>
+      <PlaylistPreview folded rule={rule} onReroll={() => update({ ...state, seed: Math.floor(Math.random() * 1e9) })} />
     </div>
+  );
+}
+
+/** « J'ai 35 minutes » : pour un trajet, la playlist s'arrête quand on arrive. */
+function Trip({ id, onChange }: { id: string; onChange: (id: string) => void }) {
+  const minutes = tripMinutes(id);
+  const [text, setText] = useState(String(minutes ?? 35));
+  const valid = tripMinutes(`m:${text}`);
+  return (
+    <form
+      className={minutes ? 'trip on' : 'trip'}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (valid) onChange(`m:${valid}`);
+      }}
+    >
+      <label>
+        J’ai <input type="number" inputMode="numeric" min={5} max={600} value={text} onChange={(e) => setText(e.target.value)} aria-label="Minutes de trajet" /> minutes
+      </label>
+      <button className="chip big" disabled={!valid || valid === minutes}>
+        Tomber pile
+      </button>
+    </form>
   );
 }

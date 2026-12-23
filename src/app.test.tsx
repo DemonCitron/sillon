@@ -119,7 +119,7 @@ afterEach(async () => {
 
 it('tous les écrans s’affichent', async () => {
   const seen: Record<string, string> = {};
-  for (const hash of ['#/accueil', '#/stats/bibliotheque', '#/stats/ecoutes', '#/stats/carte', '#/stats/amis', '#/creer/simple', '#/creer/idees', '#/creer/sur-mesure', '#/playlists', '#/decouvrir', '#/decouvrir/sorties', '#/decouvrir/a-creuser', '#/ranger', '#/playlists/ranger/sante', '#/playlists/ranger/sauvegardes', '#/reglages']) {
+  for (const hash of ['#/accueil', '#/stats/bibliotheque', '#/stats/ecoutes', '#/stats/carte', '#/stats/amis', '#/creer', '#/creer/sur-mesure', '#/playlists', '#/decouvrir', '#/decouvrir/sorties', '#/decouvrir/a-creuser', '#/ranger', '#/playlists/ranger/sante', '#/playlists/ranger/sauvegardes', '#/reglages']) {
     await goTo(hash);
     seen[hash] = box.querySelector('main')?.textContent ?? '';
     expect(seen[hash].length, hash).toBeGreaterThan(80);

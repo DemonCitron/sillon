@@ -385,6 +385,7 @@ export interface Device {
   type: string;
   is_active: boolean;
   volume_percent: number | null;
+  supports_volume?: boolean;
 }
 
 export interface PlaybackState {
@@ -419,8 +420,12 @@ export const resume = () => api('/me/player/play', { method: 'PUT' });
 export const nextTrack = () => api('/me/player/next', { method: 'POST' });
 export const previousTrack = () => api('/me/player/previous', { method: 'POST' });
 export const queue = (uri: string) => api(`/me/player/queue?uri=${encodeURIComponent(uri)}`, { method: 'POST' });
-export const transferPlayback = (deviceId: string) =>
-  api('/me/player', { method: 'PUT', body: JSON.stringify({ device_ids: [deviceId], play: false }) });
+/** `play` : reprend la musique sur le nouvel appareil ; sinon elle garde son état. */
+export const transferPlayback = (deviceId: string, play = false) =>
+  api('/me/player', { method: 'PUT', body: JSON.stringify({ device_ids: [deviceId], play }) });
+export const seek = (ms: number) => api(`/me/player/seek?position_ms=${Math.max(0, Math.round(ms))}`, { method: 'PUT' });
+export const setVolume = (percent: number) => api(`/me/player/volume?volume_percent=${Math.max(0, Math.min(100, Math.round(percent)))}`, { method: 'PUT' });
+export const setShuffle = (on: boolean) => api(`/me/player/shuffle?state=${on}`, { method: 'PUT' });
 
 export const playlistUrl = (id: string) => `https://open.spotify.com/playlist/${id}`;
 export const trackUrl = (id: string) => `https://open.spotify.com/track/${id}`;

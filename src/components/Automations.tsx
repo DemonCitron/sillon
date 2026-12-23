@@ -2,7 +2,9 @@ import { useState } from 'react';
 import { JOB_LABELS, type AutoPlaylist, type Automations, type Frequency, type JobKind, type JobRun, type RunnableJob, type Schedule } from '../lib/automations';
 import { testNotification } from '../lib/remote';
 import { playlistUrl } from '../lib/spotify';
+import type { PushState } from '../lib/push';
 import { useStore } from '../store';
+import PushToggle from './PushToggle';
 import { AsyncButton } from './ui';
 
 const WEEKDAYS = ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche'];
@@ -163,7 +165,7 @@ export default function AutomationsPage() {
     <div className="automations">
       <p className="muted">
         Ces tâches tournent sur ton serveur, même quand l’app est fermée (fuseau {store.server?.timezone}). Les playlists automatiques (Radar, Il y a
-        un an, Top du mois) et les plannings de tes playlists se règlent dans Mes playlists.
+        un an, Top du mois) et les plannings de tes playlists se règlent dans Mes playlists, la playlist commune dans Stats › Amis.
       </p>
 
       <div className="grid">
@@ -266,6 +268,7 @@ function Notifications() {
   const n = store.automations.notifications;
   const [draft, setDraft] = useState(n);
   const [result, setResult] = useState<string | null>(null);
+  const [push, setPush] = useState<PushState>('off');
   const dirty = draft.ntfyUrl !== n.ntfyUrl || draft.discordUrl !== n.discordUrl || draft.webhookUrl !== n.webhookUrl;
   const setFlag = (k: 'onReleases' | 'onPlaylists' | 'onFailures', v: boolean) => store.updateAutomations((x) => ({ ...x, notifications: { ...x.notifications, [k]: v } }));
 
@@ -274,12 +277,13 @@ function Notifications() {
       <header>
         <h3>Notifications</h3>
       </header>
+      <PushToggle onState={setPush} />
       <p className="muted small">
-        Sur ton téléphone avec l’appli gratuite{' '}
+        En plus, si tu veux : l’appli gratuite{' '}
         <a href="https://ntfy.sh" target="_blank" rel="noreferrer">
           ntfy
         </a>{' '}
-        (abonne-toi à un topic difficile à deviner), sur Discord, ou n’importe quel webhook.
+        (abonne-toi à un topic difficile à deviner), Discord, ou n’importe quel webhook.
       </p>
       <label className="field">
         <span>Topic ntfy</span>
@@ -310,7 +314,7 @@ function Notifications() {
           Enregistrer
         </button>
         <AsyncButton
-          disabled={dirty || !(n.ntfyUrl || n.discordUrl || n.webhookUrl)}
+          disabled={dirty || !(push === 'on' || n.ntfyUrl || n.discordUrl || n.webhookUrl)}
           onClick={async () => {
             setResult(null);
             const r = await testNotification();

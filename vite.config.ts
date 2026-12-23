@@ -16,7 +16,8 @@ function prefetchScreens(): Plugin {
       order: 'post',
       handler: (html, { bundle }) =>
         Object.values(bundle ?? {})
-          .filter((f) => f.type === 'chunk' && !f.isEntry && !html.includes(f.fileName))
+          // Le fil de calcul (src/worker.ts) est construit à part : il arrive ici comme un simple fichier.
+          .filter((f) => (f.type === 'chunk' ? !f.isEntry : f.fileName.endsWith('.js')) && !html.includes(f.fileName))
           .map((f) => ({ tag: 'link', attrs: { rel: 'prefetch', as: 'script', crossorigin: true, href: base + f.fileName }, injectTo: 'head' as const })),
     },
   };

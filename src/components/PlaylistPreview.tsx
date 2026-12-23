@@ -6,6 +6,8 @@ import { useStore } from '../store';
 import { totalDuration, TrackList } from './ui';
 import { EnergyCurve } from './visuals';
 
+const PEEK = 8;
+
 /**
  * Aperçu d'une playlist générée : on peut retirer des titres, relancer le tirage,
  * renommer, puis créer la playlist sur Spotify (ou réécrire `editing`, la playlist Sillon en cours de modification).
@@ -16,12 +18,15 @@ export default function PlaylistPreview({
   defaultName,
   onReroll,
   editing,
+  folded,
 }: {
   rule: Rule;
   pool?: string[];
   defaultName?: string;
   onReroll?: () => void;
   editing?: SavedPlaylist;
+  /** Montre d'abord les premiers titres : la page continue en dessous. */
+  folded?: boolean;
 }) {
   const store = useStore();
   const index = store.index!;
@@ -42,6 +47,7 @@ export default function PlaylistPreview({
   const [busy, setBusy] = useState(false);
   const [created, setCreated] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [unfolded, setUnfolded] = useState(!folded);
 
   // Le nom suit les filtres tant que l'utilisateur ne l'a pas modifié.
   useEffect(() => {
@@ -53,6 +59,9 @@ export default function PlaylistPreview({
   }, [rule, poolSet]);
 
   const tracks = result.tracks;
+  // Un ou deux titres de plus ne valent pas un bouton.
+  const cut = !unfolded && tracks.length > PEEK + 2;
+  const shown = useMemo(() => (cut ? tracks.slice(0, PEEK) : tracks), [tracks, cut]);
   const short = (result.stages ?? []).filter((s) => s.minutes < s.wanted * 0.75);
   const djInfo = !!rule.stages?.length || rule.sort === 'harmonic' || rule.sort === 'energy_arc' || rule.sort === 'tempo_asc' || rule.sort === 'tempo_desc';
   const fullName = `${store.settings.playlistPrefix}${name.trim() || auto.name}`.slice(0, 100);
@@ -167,7 +176,7 @@ export default function PlaylistPreview({
           {error && <p className="error-text small">{error}</p>}
           <EnergyCurve tracks={tracks} />
           <TrackList
-            tracks={tracks}
+            tracks={shown}
             showDjInfo={djInfo}
             onPlay={(i) => store.playUris(tracks.map((t) => t.track.uri), i)}
             onRemove={
@@ -180,6 +189,11 @@ export default function PlaylistPreview({
             }
             removeHint="Retirer (remplacé par un autre titre s’il en reste, et jamais remis lors des actualisations)"
           />
+          {folded && tracks.length > PEEK + 2 && (
+            <button className="ghost" onClick={() => setUnfolded(!unfolded)}>
+              {cut ? `Voir les ${tracks.length} titres` : 'Réduire la liste'}
+            </button>
+          )}
         </>
       )}
     </section>

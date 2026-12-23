@@ -16,6 +16,8 @@ export const isStream = (h: HistoryStore, i: number) => h.ms[i] >= 30_000 || (h.
 
 export function availablePeriods(h: HistoryStore, now = Date.now()): Period[] {
   if (!h.ts.length) return [];
+  // Bornes à la journée : rouvrir l'écran dans l'heure retombe sur les mêmes calculs, déjà faits.
+  now = Math.ceil(now / DAY) * DAY;
   const first = new Date(h.ts[0]).getFullYear();
   const last = new Date(h.ts[h.ts.length - 1]).getFullYear();
   const out: Period[] = [
@@ -100,13 +102,45 @@ export interface HistoryStats {
   shuffleShare: number;
 }
 
-const monthKey = (ts: number) => {
+/**
+ * Date locale de chaque écoute, décomposée une seule fois. Créer une date coûte cher, et toutes les vues
+ * (heures, mois, années, contextes) en ont besoin pour chacune des écoutes, qui se comptent en centaines de milliers.
+ */
+export interface Calendar {
+  /** Année × 12 + mois. */
+  month: Uint32Array;
+  /** Jour de la semaine, dimanche = 0. */
+  weekday: Uint8Array;
+  hour: Uint8Array;
+  /** Numéro du jour, pour repérer les jours qui se suivent. */
+  day: Uint32Array;
+}
+
+const calendars = new WeakMap<HistoryStore, Calendar>();
+
+export function calendarOf(h: HistoryStore): Calendar {
+  let c = calendars.get(h);
+  if (c) return c;
+  const n = h.ts.length;
+  c = { month: new Uint32Array(n), weekday: new Uint8Array(n), hour: new Uint8Array(n), day: new Uint32Array(n) };
+  for (let i = 0; i < n; i++) {
+    const d = new Date(h.ts[i]);
+    const y = d.getFullYear();
+    const m = d.getMonth();
+    c.month[i] = y * 12 + m;
+    c.weekday[i] = d.getDay();
+    c.hour[i] = d.getHours();
+    c.day[i] = Math.floor(Date.UTC(y, m, d.getDate()) / DAY);
+  }
+  calendars.set(h, c);
+  return c;
+}
+
+/** Mois numéroté → « 2026-03 ». */
+export const monthLabel = (m: number) => `${Math.floor(m / 12)}-${String((m % 12) + 1).padStart(2, '0')}`;
+const monthNumber = (ts: number) => {
   const d = new Date(ts);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-};
-const dayIndex = (ts: number) => {
-  const d = new Date(ts);
-  return Math.floor((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())) / DAY);
+  return d.getFullYear() * 12 + d.getMonth();
 };
 
 function rank<K>(m: Map<K, { ms: number; streams: number }>, n: number, by: 'ms' | 'streams' = 'ms'): Ranked<K>[] {
@@ -114,6 +148,13 @@ function rank<K>(m: Map<K, { ms: number; streams: number }>, n: number, by: 'ms'
     .sort((a, b) => b[1][by] - a[1][by])
     .slice(0, n)
     .map(([key, v]) => ({ key, ...v }));
+}
+
+/** Entrée la plus grande, sans trier toute la liste. */
+function largest<K>(m: Map<K, number>): [K, number] | undefined {
+  let best: [K, number] | undefined;
+  for (const e of m) if (!best || e[1] > best[1]) best = e;
+  return best;
 }
 
 function bump<K>(m: Map<K, { ms: number; streams: number }>, k: K, ms: number, stream: boolean) {
@@ -124,9 +165,22 @@ function bump<K>(m: Map<K, { ms: number; streams: number }>, k: K, ms: number, s
   } else m.set(k, { ms, streams: stream ? 1 : 0 });
 }
 
+function countSkip<K>(m: Map<K, { plays: number; skips: number }>, k: K, skipped: boolean) {
+  const v = m.get(k);
+  if (v) {
+    v.plays++;
+    if (skipped) v.skips++;
+  } else m.set(k, { plays: 1, skips: skipped ? 1 : 0 });
+}
+
+const firstPlays = new WeakMap<HistoryStore, Map<string, number>>();
+
 /** Premier jour d'écoute de chaque artiste, sur tout l'historique. */
 export function artistFirstPlays(h: HistoryStore): Map<string, number> {
+  const known = firstPlays.get(h);
+  if (known) return known;
   const first = new Map<string, number>();
+  firstPlays.set(h, first);
   for (let i = 0; i < h.ts.length; i++) {
     if (!isStream(h, i)) continue;
     const a = h.tracks[h.track[i]].artist;
@@ -138,51 +192,46 @@ export function artistFirstPlays(h: HistoryStore): Map<string, number> {
 export function computeHistoryStats(h: HistoryStore, p: { from: number; to: number }): HistoryStats {
   const [start, end] = rangeOf(h, p);
   const heatmap = Array.from({ length: 7 }, () => new Array(24).fill(0));
-  const perMonth = new Map<string, number>();
+  const cal = calendarOf(h);
+  const perMonth = new Map<number, number>();
   const artists = new Map<string, { ms: number; streams: number }>();
   const tracks = new Map<number, { ms: number; streams: number }>();
+  // Un album se reconnaît à son titre et son artiste : la clé est préparée une fois par titre, pas une fois par écoute.
+  const albumKeys = h.tracks.map((t) => (t.album ? `${t.album}\u0000${t.artist}` : ''));
   const albums = new Map<string, { ms: number; streams: number }>();
   const trackSkips = new Map<number, { plays: number; skips: number }>();
   const artistSkips = new Map<string, { plays: number; skips: number }>();
-  const monthArtist = new Map<string, Map<string, number>>();
+  const monthArtist = new Map<number, Map<string, number>>();
   const days = new Set<number>();
   let totalMs = 0;
   let streams = 0;
   let shuffled = 0;
 
   for (let i = start; i < end; i++) {
-    const ts = h.ts[i];
     const ms = h.ms[i];
     const t = h.tracks[h.track[i]];
     const stream = isStream(h, i);
-    const d = new Date(ts);
     totalMs += ms;
     if (stream) {
       streams++;
-      days.add(dayIndex(ts));
+      days.add(cal.day[i]);
     }
     if (h.flags[i] & 2) shuffled++;
-    heatmap[(d.getDay() + 6) % 7][d.getHours()] += ms / 60_000;
-    const mk = monthKey(ts);
+    heatmap[(cal.weekday[i] + 6) % 7][cal.hour[i]] += ms / 60_000;
+    const mk = cal.month[i];
     perMonth.set(mk, (perMonth.get(mk) ?? 0) + ms / 60_000);
     bump(artists, t.artist, ms, stream);
     bump(tracks, h.track[i], ms, stream);
-    if (t.album) bump(albums, `${t.album}\u0000${t.artist}`, ms, stream);
+    if (t.album) bump(albums, albumKeys[h.track[i]], ms, stream);
     // Le taux de skip ne se calcule que là où l'info existe (pas sur les écoutes API).
     if (!(h.flags[i] & FLAG_NO_DURATION)) {
       const skipped = (h.flags[i] & FLAG_SKIPPED) !== 0;
-      const ts_ = trackSkips.get(h.track[i]) ?? { plays: 0, skips: 0 };
-      ts_.plays++;
-      if (skipped) ts_.skips++;
-      trackSkips.set(h.track[i], ts_);
-      const as = artistSkips.get(t.artist) ?? { plays: 0, skips: 0 };
-      as.plays++;
-      if (skipped) as.skips++;
-      artistSkips.set(t.artist, as);
+      countSkip(trackSkips, h.track[i], skipped);
+      countSkip(artistSkips, t.artist, skipped);
     }
-    const ma = monthArtist.get(mk) ?? new Map<string, number>();
+    let ma = monthArtist.get(mk);
+    if (!ma) monthArtist.set(mk, (ma = new Map()));
     ma.set(t.artist, (ma.get(t.artist) ?? 0) + ms);
-    monthArtist.set(mk, ma);
   }
 
   // Plus longue série de jours consécutifs avec au moins une écoute.
@@ -196,8 +245,9 @@ export function computeHistoryStats(h: HistoryStore, p: { from: number; to: numb
 
   // Époques : artiste dominant de chaque mois, mois consécutifs fusionnés.
   const eras: Era[] = [];
-  for (const [mk, m] of [...monthArtist.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    const [artist, ms] = [...m.entries()].sort((a, b) => b[1] - a[1])[0];
+  for (const [month, m] of [...monthArtist.entries()].sort((a, b) => a[0] - b[0])) {
+    const mk = monthLabel(month);
+    const [artist, ms] = largest(m)!;
     const last = eras[eras.length - 1];
     if (last && last.artist === artist) {
       last.to = mk;
@@ -209,9 +259,9 @@ export function computeHistoryStats(h: HistoryStore, p: { from: number; to: numb
   const perTrackTimes = new Map<number, number[]>();
   for (let i = start; i < end; i++) {
     if (!isStream(h, i)) continue;
-    const arr = perTrackTimes.get(h.track[i]) ?? [];
-    arr.push(h.ts[i]);
-    perTrackTimes.set(h.track[i], arr);
+    const arr = perTrackTimes.get(h.track[i]);
+    if (arr) arr.push(h.ts[i]);
+    else perTrackTimes.set(h.track[i], [h.ts[i]]);
   }
   const obsessions: Obsession[] = [];
   for (const [track, times] of perTrackTimes) {
@@ -232,11 +282,11 @@ export function computeHistoryStats(h: HistoryStore, p: { from: number; to: numb
 
   // Découvertes : artistes dont la toute première écoute tombe dans la période.
   const firsts = artistFirstPlays(h);
-  const newPerMonth = new Map<string, number>();
+  const newPerMonth = new Map<number, number>();
   const discovered = new Map<string, { ms: number; streams: number }>();
   for (const [artist, ts] of firsts) {
     if (ts < (h.ts[start] ?? Infinity) || ts > (h.ts[end - 1] ?? -Infinity)) continue;
-    const mk = monthKey(ts);
+    const mk = monthNumber(ts);
     newPerMonth.set(mk, (newPerMonth.get(mk) ?? 0) + 1);
     const a = artists.get(artist);
     if (a) discovered.set(artist, a);
@@ -250,8 +300,8 @@ export function computeHistoryStats(h: HistoryStore, p: { from: number; to: numb
       .sort((a, b) => b.rate - a.rate || b.plays - a.plays)
       .slice(0, 40);
 
-  const sortByKey = (m: Map<string, number>) =>
-    [...m.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([key, value]) => ({ key, value: Math.round(value) }));
+  const sortByKey = (m: Map<number, number>) =>
+    [...m.entries()].sort((a, b) => a[0] - b[0]).map(([month, value]) => ({ key: monthLabel(month), value: Math.round(value) }));
 
   return {
     totalMs,
@@ -289,10 +339,12 @@ export interface YearSummary {
 
 export function yearsSummary(h: HistoryStore): YearSummary[] {
   const firsts = artistFirstPlays(h);
+  const cal = calendarOf(h);
   const byYear = new Map<number, { ms: number; streams: number; artists: Map<string, number>; tracks: Map<number, number> }>();
   for (let i = 0; i < h.ts.length; i++) {
-    const y = new Date(h.ts[i]).getFullYear();
-    const e = byYear.get(y) ?? { ms: 0, streams: 0, artists: new Map(), tracks: new Map() };
+    const y = Math.floor(cal.month[i] / 12);
+    let e = byYear.get(y);
+    if (!e) byYear.set(y, (e = { ms: 0, streams: 0, artists: new Map(), tracks: new Map() }));
     e.ms += h.ms[i];
     if (isStream(h, i)) {
       e.streams++;
@@ -300,14 +352,13 @@ export function yearsSummary(h: HistoryStore): YearSummary[] {
     }
     const a = h.tracks[h.track[i]].artist;
     e.artists.set(a, (e.artists.get(a) ?? 0) + h.ms[i]);
-    byYear.set(y, e);
   }
   const newByYear = new Map<number, number>();
   for (const ts of firsts.values()) {
     const y = new Date(ts).getFullYear();
     newByYear.set(y, (newByYear.get(y) ?? 0) + 1);
   }
-  const top = <K>(m: Map<K, number>) => [...m.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+  const top = <K>(m: Map<K, number>) => largest(m)?.[0];
   return [...byYear.entries()]
     .sort((a, b) => b[0] - a[0])
     .map(([year, e]) => ({
@@ -324,11 +375,12 @@ export function yearsSummary(h: HistoryStore): YearSummary[] {
 /** Artistes fidèles : écoutés sur le plus grand nombre d'années différentes. */
 export function loyalArtists(h: HistoryStore, minYears = 3): { artist: string; years: number; ms: number }[] {
   const m = new Map<string, { years: Set<number>; ms: number }>();
+  const cal = calendarOf(h);
   for (let i = 0; i < h.ts.length; i++) {
     if (!isStream(h, i)) continue;
     const a = h.tracks[h.track[i]].artist;
     const e = m.get(a) ?? { years: new Set<number>(), ms: 0 };
-    e.years.add(new Date(h.ts[i]).getFullYear());
+    e.years.add(Math.floor(cal.month[i] / 12));
     e.ms += h.ms[i];
     m.set(a, e);
   }
@@ -343,13 +395,14 @@ export function loyalArtists(h: HistoryStore, minYears = 3): { artist: string; y
 export function topTracksWhere(
   h: HistoryStore,
   p: { from: number; to: number },
-  keep: (d: Date) => boolean = () => true,
+  keep: (weekday: number, hour: number) => boolean = () => true,
   n = 30,
 ): Ranked<number>[] {
   const [start, end] = rangeOf(h, p);
+  const cal = calendarOf(h);
   const m = new Map<number, { ms: number; streams: number }>();
   for (let i = start; i < end; i++) {
-    if (!isStream(h, i) || !keep(new Date(h.ts[i]))) continue;
+    if (!isStream(h, i) || !keep(cal.weekday[i], cal.hour[i])) continue;
     bump(m, h.track[i], h.ms[i], true);
   }
   return rank(m, n, 'streams');
@@ -374,12 +427,12 @@ export function timeMachine(h: HistoryStore, now = new Date()): TimeMachineYear[
   return out;
 }
 
-export const CONTEXTS: { id: string; label: string; test: (d: Date) => boolean }[] = [
-  { id: 'morning', label: '☕ Tes matins de semaine', test: (d) => d.getDay() >= 1 && d.getDay() <= 5 && d.getHours() >= 6 && d.getHours() < 11 },
-  { id: 'work', label: '💼 Tes après-midis de semaine', test: (d) => d.getDay() >= 1 && d.getDay() <= 5 && d.getHours() >= 13 && d.getHours() < 18 },
-  { id: 'evening', label: '🌆 Tes soirées', test: (d) => d.getHours() >= 19 && d.getHours() < 24 },
-  { id: 'night', label: '🌌 Tes nuits', test: (d) => d.getHours() >= 0 && d.getHours() < 5 },
-  { id: 'weekend', label: '🛋️ Tes week-ends', test: (d) => d.getDay() === 0 || d.getDay() === 6 },
+export const CONTEXTS: { id: string; label: string; test: (weekday: number, hour: number) => boolean }[] = [
+  { id: 'morning', label: '☕ Tes matins de semaine', test: (d, t) => d >= 1 && d <= 5 && t >= 6 && t < 11 },
+  { id: 'work', label: '💼 Tes après-midis de semaine', test: (d, t) => d >= 1 && d <= 5 && t >= 13 && t < 18 },
+  { id: 'evening', label: '🌆 Tes soirées', test: (_, t) => t >= 19 },
+  { id: 'night', label: '🌌 Tes nuits', test: (_, t) => t < 5 },
+  { id: 'weekend', label: '🛋️ Tes week-ends', test: (d) => d === 0 || d === 6 },
 ];
 
 /** Temps d'écoute par genre sur une période. `familyOf` : genre d'un artiste (par son nom), s'il est connu. */
@@ -406,17 +459,18 @@ export function moodByMoment(h: HistoryStore, features: FeatureStore, p: { from:
   const acc = (n: number) => Array.from({ length: n }, () => ({ energy: 0, valence: 0, weight: 0 }));
   const byHour = acc(24);
   const byMonth = acc(12);
+  const cal = calendarOf(h);
+  const known = h.tracks.map((t) => features[t.key]);
   let covered = 0;
   let total = 0;
   for (let i = start; i < end; i++) {
     if (!isStream(h, i)) continue;
     const w = h.ms[i];
     total += w;
-    const f = features[h.tracks[h.track[i]].key];
+    const f = known[h.track[i]];
     if (!f) continue;
     covered += w;
-    const d = new Date(h.ts[i]);
-    for (const bucket of [byHour[d.getHours()], byMonth[d.getMonth()]]) {
+    for (const bucket of [byHour[cal.hour[i]], byMonth[cal.month[i] % 12]]) {
       bucket.energy += f.energy * w;
       bucket.valence += f.valence * w;
       bucket.weight += w;

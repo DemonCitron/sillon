@@ -29,6 +29,8 @@ export interface Automations {
   radar: AutoPlaylist & { days: number; albumTracks: 'all' | 'first3' };
   timeMachine: AutoPlaylist;
   monthlyTop: AutoPlaylist & { size: number };
+  /** Playlist faite avec les goûts de plusieurs comptes du serveur. `members` : leurs ids, sans le propriétaire. */
+  shared: AutoPlaylist & { members: string[]; size: number };
   /** Bilan du mois écoulé (et de l'année, en janvier), envoyé en notification. */
   recap: { enabled: boolean; schedule: Schedule };
   backups: { enabled: boolean; schedule: Schedule; keep: number };
@@ -53,6 +55,7 @@ export const defaultAutomations = (): Automations => ({
   radar: { enabled: false, schedule: { freq: 'weekly', day: 5, hour: 8 }, name: 'Radar de sorties', days: 7, albumTracks: 'first3' },
   timeMachine: { enabled: false, schedule: { freq: 'monthly', day: 1, hour: 9 }, name: 'Il y a un an' },
   monthlyTop: { enabled: false, schedule: { freq: 'monthly', day: 1, hour: 9, minute: 30 }, name: 'Mon top du mois', size: 40 },
+  shared: { enabled: false, schedule: { freq: 'weekly', day: 1, hour: 8 }, name: 'Notre playlist', members: [], size: 50 },
   recap: { enabled: true, schedule: { freq: 'monthly', day: 1, hour: 10 } },
   backups: { enabled: true, schedule: { freq: 'daily', day: 1, hour: 3 }, keep: 30 },
   notifications: { ntfyUrl: '', discordUrl: '', webhookUrl: '', onReleases: true, onPlaylists: false, onFailures: true },
@@ -63,7 +66,7 @@ export function withDefaults(saved: Partial<Automations> | undefined): Automatio
   const d = defaultAutomations();
   if (!saved) return d;
   const merged = { ...d, ...saved } as Automations;
-  for (const k of ['librarySync', 'discoveries', 'radar', 'timeMachine', 'monthlyTop', 'recap', 'backups', 'notifications'] as const) {
+  for (const k of ['librarySync', 'discoveries', 'radar', 'timeMachine', 'monthlyTop', 'shared', 'recap', 'backups', 'notifications'] as const) {
     (merged as unknown as Record<string, unknown>)[k] = { ...d[k], ...(saved[k] ?? {}) };
   }
   return merged;
@@ -112,6 +115,7 @@ export type JobKind =
   | 'radar'
   | 'timeMachine'
   | 'monthlyTop'
+  | 'shared'
   | 'recap'
   | 'lastfm'
   | 'backup'
@@ -130,6 +134,7 @@ export const JOB_LABELS: Record<JobKind, string> = {
   radar: 'Radar de sorties',
   timeMachine: 'Il y a un an',
   monthlyTop: 'Top du mois',
+  shared: 'Playlist commune',
   recap: 'Bilan du mois',
   lastfm: 'Import Last.fm',
   backup: 'Sauvegarde',
@@ -156,6 +161,8 @@ export interface AutoState {
   recommendedNames: string[];
   radarSeen: string[];
   historyCursor: number;
+  /** Titres de la dernière playlist commune : la suivante en prend d'autres. */
+  sharedLast?: string[];
   /** Dernier avertissement envoyé sur l'expiration de la connexion Spotify (une seule fois par étape). */
   sessionNotice?: string;
 }

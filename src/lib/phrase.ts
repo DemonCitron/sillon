@@ -74,8 +74,19 @@ export function phraseChoices(index: LibraryIndex): Record<SlotId, Choice[]> {
 
 const SLOT_IDS: SlotId[] = ['mood', 'duration', 'genre', 'source'];
 
+/** « J'ai 35 minutes » : une durée libre, tenue à quelques secondes près. */
+export const tripMinutes = (id: string): number | null => {
+  const n = /^m:(\d+)$/.exec(id)?.[1];
+  return n ? Math.max(5, Math.min(600, Number(n))) : null;
+};
+const tripLabel = (m: number) => (m < 60 ? `de ${m} minutes pile` : m % 60 ? `de ${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} pile` : `de ${m / 60} heure${m >= 120 ? 's' : ''} pile`);
+
 /** Un choix devenu absent (la bibliothèque a changé) retombe sur le premier de sa liste. */
-export const chosen = (choices: Record<SlotId, Choice[]>, p: Phrase, slot: SlotId): Choice => choices[slot].find((c) => c.id === p[slot]) ?? choices[slot][0];
+export function chosen(choices: Record<SlotId, Choice[]>, p: Phrase, slot: SlotId): Choice {
+  const trip = slot === 'duration' ? tripMinutes(p.duration) : null;
+  if (trip) return { id: p.duration, label: tripLabel(trip), rule: { maxMinutes: trip, exactMinutes: true } };
+  return choices[slot].find((c) => c.id === p[slot]) ?? choices[slot][0];
+}
 
 export function phraseRule(choices: Record<SlotId, Choice[]>, p: Phrase, seed: number): Rule {
   return Object.assign({ ...defaultRule(), maxTracks: 200, maxPerArtist: 4, seed }, ...SLOT_IDS.map((s) => chosen(choices, p, s).rule));

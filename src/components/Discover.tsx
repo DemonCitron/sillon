@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react';
 import { normalizeName } from '../lib/enrich';
-import { computeHistoryStats } from '../lib/historyStats';
+import { useHistoryQuery } from '../lib/background';
 import { radarArtists, radarTracks, releaseRadar, type Release } from '../lib/radar';
 import { describeDiscovery, discoveryName, findDiscoveries, GENRE_IDEAS, type DiscoveryQuery } from '../lib/discovery';
 import { artistEssentials, knownSets, type Recommendation } from '../lib/recommend';
 import * as sp from '../lib/spotify';
 import type { DiscoveryDepth, DiscoverySource, SavedPlaylist } from '../lib/types';
 import { useStore } from '../store';
+import Deck from './Deck';
 import { JobProgress, useJob } from './job';
 import OthersView from './OthersView';
 import { AsyncButton, ChipSelect, PlaylistPicker, PreviewButton, TrackRow, useSelection } from './ui';
@@ -88,6 +89,8 @@ function Recommendations({ editing, onCloseEdit }: { editing?: SavedPlaylist; on
   const [name, setName] = useState(editing?.name.replace(store.settings.playlistPrefix, '') ?? '');
   const [nameTouched, setNameTouched] = useState(!!editing);
   const [renewal, setRenewal] = useState<'weekly' | 'monthly' | 'manual'>('weekly');
+  // Au doigt, la pile est plus agréable ; à la souris, la liste montre tout d'un coup.
+  const [cards, setCards] = useState(() => window.innerWidth <= 720);
   const sel = useSelection(result?.recos.map((r) => r.spotify.id) ?? []);
 
   const artistOptions = useMemo(
@@ -280,6 +283,17 @@ function Recommendations({ editing, onCloseEdit }: { editing?: SavedPlaylist; on
             Elle arrive dans Mes playlists : chaque titre que tu likes ou ranges dans une playlist y est remplacé par une nouvelle découverte, et rien
             n’est jamais reproposé.
           </p>
+          <div className="segmented" role="group" aria-label="Affichage">
+            <button className={cards ? 'on' : ''} aria-pressed={cards} onClick={() => setCards(true)}>
+              Une par une
+            </button>
+            <button className={cards ? '' : 'on'} aria-pressed={!cards} onClick={() => setCards(false)}>
+              En liste
+            </button>
+          </div>
+          {cards && <Deck recos={result.recos} />}
+          {!cards && (
+            <>
           <div className="bulk">
             <label className="check">
               <input type="checkbox" checked={sel.all} onChange={sel.toggleAll} /> {chosen.length ? `${chosen.length} sélectionné(s)` : 'Tout sélectionner'}
@@ -316,6 +330,7 @@ function Recommendations({ editing, onCloseEdit }: { editing?: SavedPlaylist; on
                 href={sp.trackUrl(r.spotify.id)}
                 selected={sel.has(r.spotify.id)}
                 onSelect={(v) => sel.set(r.spotify.id, v)}
+                menu={{ id: r.spotify.id, name: r.title, artist: r.artist }}
               >
                 <PreviewButton url={r.preview} />
                 <AsyncButton onClick={() => store.queueUri(r.spotify.uri)} title="Ajouter à la file d’attente">
@@ -327,6 +342,8 @@ function Recommendations({ editing, onCloseEdit }: { editing?: SavedPlaylist; on
               </TrackRow>
             ))}
           </ul>
+            </>
+          )}
         </section>
       )}
     </>
@@ -436,18 +453,17 @@ function Dig() {
   const [tracks, setTracks] = useState<Record<string, Recommendation[]>>({});
   const job = useJob();
 
+  const listened = useHistoryQuery('stats', history, [{ from: 0, to: Infinity }]);
+
   // Artistes très écoutés (historique) ou dans tes tops, mais presque absents de ta bibliothèque.
   const artists = useMemo(() => {
     if (!library || !index) return [];
     const inLib = new Map<string, number>();
     for (const [id, n] of index.artistCounts) inLib.set(normalizeName(library.artists[id]?.name ?? ''), n);
     const rows: { name: string; why: string; score: number }[] = [];
-    if (history?.ts.length) {
-      const s = computeHistoryStats(history, { from: 0, to: Infinity });
-      for (const a of s.topArtists) {
-        const n = inLib.get(normalizeName(a.key)) ?? 0;
-        if (n <= 2 && a.ms > 2 * 3_600_000) rows.push({ name: a.key, why: `${Math.round(a.ms / 3_600_000)} h d’écoute, ${n} titre(s) chez toi`, score: a.ms });
-      }
+    for (const a of listened?.topArtists ?? []) {
+      const n = inLib.get(normalizeName(a.key)) ?? 0;
+      if (n <= 2 && a.ms > 2 * 3_600_000) rows.push({ name: a.key, why: `${Math.round(a.ms / 3_600_000)} h d’écoute, ${n} titre(s) chez toi`, score: a.ms });
     }
     for (const a of Object.values(library.artists)) {
       const best = Math.min(...Object.values(a.topRanks).map((r) => r!), 99);
@@ -457,7 +473,7 @@ function Dig() {
       }
     }
     return rows.sort((a, b) => b.score - a.score).slice(0, 20);
-  }, [library, index, history]);
+  }, [library, index, listened]);
 
   // Albums dont tu as liké plusieurs titres sans les avoir tous.
   const albums = useMemo(() => {
@@ -510,7 +526,7 @@ function Dig() {
                       <ul className="rows">
                         {tracks[a.name].length === 0 && <li className="muted small">Tu as déjà tous ses titres phares.</li>}
                         {tracks[a.name].map((r) => (
-                          <TrackRow key={r.spotify.id} image={r.spotify.image ?? r.cover} title={r.title} subtitle={r.album} href={sp.trackUrl(r.spotify.id)}>
+                          <TrackRow key={r.spotify.id} image={r.spotify.image ?? r.cover} title={r.title} subtitle={r.album} href={sp.trackUrl(r.spotify.id)} menu={{ id: r.spotify.id, name: r.title, artist: r.artist }}>
                             <PreviewButton url={r.preview} />
                             <AsyncButton onClick={() => store.queueUri(r.spotify.uri)}>+ File</AsyncButton>
                             <AsyncButton onClick={() => store.likeTracks([r.spotify.id]).then((undo) => store.say(`« ${r.title} » liké.`, undo))}>❤</AsyncButton>

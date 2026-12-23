@@ -18,21 +18,20 @@ function el(): HTMLAudioElement {
   return audio;
 }
 
-export function togglePreview(url: string) {
+export function playPreview(url: string) {
+  if (current === url) return;
   const a = el();
-  if (current === url) {
-    a.pause();
-    current = null;
-  } else {
-    a.src = url;
-    void a.play().catch(() => {
-      current = null;
-      emit();
-    });
-    current = url;
-  }
+  a.src = url;
+  current = url;
+  void a.play().catch(() => {
+    // Un autre extrait a pu démarrer entre-temps : on n'éteint que celui qui a échoué.
+    if (current === url) current = null;
+    emit();
+  });
   emit();
 }
+
+export const togglePreview = (url: string) => (current === url ? stopPreview() : playPreview(url));
 
 export function stopPreview() {
   audio?.pause();

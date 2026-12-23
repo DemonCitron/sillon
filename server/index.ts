@@ -5,42 +5,50 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { serve } from '@hono/node-server';
 import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { compress } from 'hono/compress';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import type { JobKind, RunnableJob } from '../src/lib/automations';
-import type { HistoryStore, RawPlay } from '../src/lib/history';
-import { buildIndex } from '../src/lib/indexer';
-import { buildTasteCard, type TasteCard } from '../src/lib/social';
-import type { FeatureStore, Library, Settings, TagStore } from '../src/lib/types';
+import { withDefaults, type Automations, type JobKind, type RunnableJob } from '../src/lib/automations';
+import type { RawPlay } from '../src/lib/history';
+import type { Library } from '../src/lib/types';
 import { applyLibraryOp, type LibraryOp } from '../src/lib/libraryOps';
 import { decode } from '../src/lib/serialize';
-import { AccessDenied, completeLogin, loginUrl, userAccessToken } from './auth';
+import { AccessError, accessState, createInvite, currentInvite, inviterOf, isAdmin, issueTicket, purgeRequests, requestAccess, revokeInvite } from './access';
+import { AccessDenied, completeLogin, loginUrl, NOT_REGISTERED, userAccessToken } from './auth';
+import { sharedCards } from './cards';
 import { config, secureCookies } from './config';
 import {
   ALL_DOCS,
   CLIENT_WRITABLE,
   createSession,
+  deleteAccessRequest,
   deleteDoc,
   deleteSession,
   docRevs,
   getDoc,
   getDocRaw,
   getUser,
+  listAccessRequests,
+  listPushDevices,
   listRuns,
   listUsers,
   purgeSessions,
   putDocRaw,
+  removePushDevice,
   sessionUser,
   touchUser,
   updateDoc,
 } from './db';
 import { notify } from './notify';
+import { pushKey, subscribe } from './push';
 import { cancelJob, nextRuns, runJob, runningRuns, schedule, startScheduler, stopScheduler } from './scheduler';
 import { exportUser, mergeHistory, opsDuringSync, restoreExport } from './tasks';
 
 type Env = { Variables: { userId: string } };
 const app = new Hono<Env>();
 const COOKIE = 'sillon_sid';
+/** Preuve qu'on vient d'être refusé par Spotify : permet d'envoyer une demande d'accès. */
+const ASK_COOKIE = 'sillon_ask';
 
 app.get('/healthz', (c) => c.json({ ok: true, version: config.version, users: listUsers().length }));
 
@@ -56,9 +64,13 @@ app.get('/auth/callback', async (c) => {
     const sid = crypto.randomBytes(32).toString('base64url');
     createSession(sid, userId);
     setCookie(c, COOKIE, sid, { httpOnly: true, sameSite: 'Lax', secure: secureCookies(), path: '/', maxAge: 180 * 86_400 });
+    deleteCookie(c, ASK_COOKIE, { path: '/' });
     schedule(userId);
     return c.redirect('/');
   } catch (e) {
+    if (e instanceof AccessDenied && e.message === NOT_REGISTERED) {
+      setCookie(c, ASK_COOKIE, issueTicket(), { httpOnly: true, sameSite: 'Lax', secure: secureCookies(), path: '/', maxAge: 1800 });
+    }
     const msg = e instanceof AccessDenied ? e.message : `Échec de la connexion : ${e instanceof Error ? e.message : e}`;
     return c.redirect(`/?authError=${encodeURIComponent(msg)}`);
   }
@@ -88,8 +100,25 @@ api.get('/config', (c) => {
     lastfm: !!config.lastfmKey,
     baseUrl: config.baseUrl,
     adminContact: config.adminContact || undefined,
-    user: u ? { id: u.id, name: u.name, image: u.image, needsReauth: !!u.needs_reauth, authorizedAt: u.authorized_at ?? undefined } : null,
+    access: u ? undefined : accessState(getCookie(c, ASK_COOKIE)),
+    user: u ? { id: u.id, name: u.name, image: u.image, admin: isAdmin(u.id), needsReauth: !!u.needs_reauth, authorizedAt: u.authorized_at ?? undefined } : null,
   });
+});
+
+// Invitation et demande d'accès : les seules routes ouvertes à quelqu'un qui n'a pas encore de compte ici.
+api.get('/invite/:code', (c) => {
+  const from = inviterOf(c.req.param('code'));
+  return from === null ? c.json({ error: 'Cette invitation n’est plus valable.' }, 404) : c.json({ from });
+});
+api.post('/access', bodyLimit({ maxSize: 4096 }), async (c) => {
+  if (c.req.header('X-Sillon') !== '1') return c.json({ error: 'En-tête X-Sillon manquant' }, 403);
+  try {
+    await requestAccess((await c.req.json().catch(() => null)) ?? {}, getCookie(c, ASK_COOKIE));
+    return c.json({ ok: true });
+  } catch (e) {
+    if (e instanceof AccessError) return c.json({ error: e.message }, e.status);
+    throw e;
+  }
 });
 
 // Toutes les autres routes exigent une session ; les écritures exigent un en-tête maison (anti-CSRF).
@@ -176,7 +205,7 @@ api.get('/jobs', (c) => {
   return c.json({ runs: listRuns(userId), running: runningRuns(userId), next: nextRuns(userId) });
 });
 
-const RUNNABLE = new Set<JobKind>(['record', 'sync', 'enrich', 'living', 'discoveryCheck', 'radar', 'timeMachine', 'monthlyTop', 'recap', 'lastfm', 'backup']);
+const RUNNABLE = new Set<JobKind>(['record', 'sync', 'enrich', 'living', 'discoveryCheck', 'radar', 'timeMachine', 'monthlyTop', 'shared', 'recap', 'lastfm', 'backup']);
 api.post('/jobs/:kind/run', async (c) => {
   const kind = c.req.param('kind') as JobKind;
   if (!RUNNABLE.has(kind)) return c.json({ error: 'Tâche inconnue' }, 404);
@@ -197,27 +226,56 @@ api.post('/notify/test', async (c) => {
   }
 });
 
-// Cartes de goûts des autres comptes du serveur qui ont choisi de la partager.
-const cardCache = new Map<string, { key: string; card: TasteCard }>();
+// Cartes de goûts des autres comptes du serveur qui ont choisi de la partager, et playlists communes dont on fait partie.
 api.get('/friends', (c) => {
   const me = c.get('userId');
-  const cards: TasteCard[] = [];
-  for (const u of listUsers()) {
-    if (u.id === me || !getDoc<Settings>(u.id, 'settings')?.shareOnServer) continue;
-    const revs = docRevs(u.id);
-    const key = ['library', 'tags', 'features', 'history'].map((k) => revs[k] ?? 0).join('.');
-    let hit = cardCache.get(u.id);
-    if (!hit || hit.key !== key) {
-      const lib = getDoc<Library>(u.id, 'library');
-      if (!lib) continue;
-      const history = getDoc<HistoryStore>(u.id, 'history') ?? null;
-      const index = buildIndex(lib, getDoc<TagStore>(u.id, 'tags') ?? {}, getDoc<FeatureStore>(u.id, 'features') ?? {}, history);
-      hit = { key, card: buildTasteCard(lib, index, history) };
-      cardCache.set(u.id, hit);
-    }
-    cards.push(hit.card);
+  const people = sharedCards(me);
+  const shared = listUsers().flatMap((u) => {
+    const conf = u.id === me ? undefined : withDefaults(getDoc<Partial<Automations>>(u.id, 'automations')).shared;
+    return conf?.enabled && conf.playlistId && conf.members.includes(me) ? [{ owner: u.name, name: conf.name, playlistId: conf.playlistId }] : [];
+  });
+  return c.json({ people, shared });
+});
+
+// ---------- Notifications de l'app ----------
+
+api.get('/push', (c) => c.json({ key: pushKey(), endpoints: listPushDevices(c.get('userId')).map((d) => d.endpoint) }));
+api.post('/push', async (c) => {
+  try {
+    subscribe(c.get('userId'), await c.req.json().catch(() => null));
+    return c.json({ ok: true });
+  } catch (e) {
+    return c.json({ error: e instanceof Error ? e.message : String(e) }, 400);
   }
-  return c.json({ cards });
+});
+api.post('/push/remove', async (c) => {
+  const { endpoint } = await c.req.json<{ endpoint?: string }>().catch(() => ({ endpoint: undefined }));
+  if (typeof endpoint === 'string') removePushDevice(c.get('userId'), endpoint);
+  return c.json({ ok: true });
+});
+
+// ---------- Invitations (personne qui gère le serveur) ----------
+
+api.use('/admin/*', async (c, next) => {
+  if (!isAdmin(c.get('userId'))) return c.json({ error: 'Réservé à la personne qui gère ce serveur' }, 403);
+  await next();
+});
+const adminView = () => {
+  const invite = currentInvite();
+  return { invite: invite && { url: `${config.baseUrl}/?invite=${invite.code}`, expiresAt: invite.expiresAt }, requests: listAccessRequests(), accounts: listUsers().length };
+};
+api.get('/admin/access', (c) => c.json(adminView()));
+api.post('/admin/invite', (c) => {
+  createInvite();
+  return c.json(adminView());
+});
+api.delete('/admin/invite', (c) => {
+  revokeInvite();
+  return c.json(adminView());
+});
+api.delete('/admin/requests/:id', (c) => {
+  deleteAccessRequest(Number(c.req.param('id')));
+  return c.json(adminView());
 });
 
 api.get('/export', (c) =>
@@ -283,7 +341,12 @@ app.get('*', (c) => {
 /** Démarre l'écoute HTTP et le planificateur (pas lors d'un import par les tests). */
 export function start() {
   startScheduler();
-  setInterval(purgeSessions, 86_400_000).unref();
+  const purge = () => {
+    purgeSessions();
+    purgeRequests();
+  };
+  purge();
+  setInterval(purge, 86_400_000).unref();
   const server = serve({ fetch: app.fetch, port: config.port, hostname: '0.0.0.0' }, (info) => {
     console.log(`[sillon] ${config.version} à l'écoute sur :${info.port} — URL publique ${config.baseUrl}`);
     console.log(`[sillon] Redirect URI à déclarer dans l'app Spotify : ${config.baseUrl}/auth/callback`);

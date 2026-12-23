@@ -1,31 +1,23 @@
 import { useMemo, useRef, useState } from 'react';
 import { normalizeName } from '../lib/enrich';
 import { defaultRule } from '../lib/generator';
+import { useHistoryQuery } from '../lib/background';
 import type { HistoryStore } from '../lib/history';
-import {
-  availablePeriods,
-  computeHistoryStats,
-  CONTEXTS,
-  genresOfPeriod,
-  loyalArtists,
-  moodByMoment,
-  rankedUris,
-  timeMachine,
-  topTracksWhere,
-  yearsSummary,
-  type Ranked,
-} from '../lib/historyStats';
+import { availablePeriods, CONTEXTS, genresOfPeriod, rankedUris, type HistoryStats, type Ranked } from '../lib/historyStats';
 import { familyLabel } from '../lib/social';
 import { trackUrl } from '../lib/spotify';
-import type { Rule } from '../lib/types';
+import type { FeatureStore, Rule } from '../lib/types';
 import { useStore } from '../store';
 import RecapView from './Recap';
-import { AsyncButton, BarChart, Columns, Heatmap, stripEmoji, SubTabs, TrackRow } from './ui';
+import Timeline from './Timeline';
+import { AsyncButton, BarChart, Columns, Heatmap, Loading, stripEmoji, SubTabs, TrackRow } from './ui';
 import { CountUp, Disc } from './visuals';
 
 type View = 'overview' | 'recap' | 'habits' | 'time';
 const MONTHS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
 
+/** Un titre de l'historique : inconnu de Spotify, il n'a pas d'actions. */
+const menuOf = (t: { key: string; name: string; artist: string }) => (t.key.startsWith('n:') ? undefined : { id: t.key, name: t.name, artist: t.artist });
 const hours = (ms: number) => Math.round(ms / 3_600_000).toLocaleString('fr-FR');
 const monthLabel = (k: string) => {
   const [y, m] = k.split('-');
@@ -142,7 +134,7 @@ function HistoryView({ h, onOpenRule, onOpenArtist }: { h: HistoryStore } & Link
   const periods = useMemo(() => availablePeriods(h), [h]);
   const [periodId, setPeriodId] = useState('12m');
   const period = periods.find((p) => p.id === periodId) ?? periods[0];
-  const stats = useMemo(() => computeHistoryStats(h, period), [h, period]);
+  const stats = useHistoryQuery('stats', h, [{ from: period.from, to: period.to }]);
   const [view, setView] = useState<View>('overview');
   const [grid, setGrid] = useState(false);
   // L'historique ne connaît les artistes que par leur nom : on les rattache à ceux de la bibliothèque.
@@ -188,7 +180,8 @@ function HistoryView({ h, onOpenRule, onOpenArtist }: { h: HistoryStore } & Link
         minor
       />
 
-      {view === 'overview' && (
+      {!stats && view !== 'recap' && <Loading label="Lecture de tes écoutes" />}
+      {stats && view === 'overview' && (
         <>
           <section className="kpis">
             <div className="kpi hero">
@@ -242,7 +235,7 @@ function HistoryView({ h, onOpenRule, onOpenArtist }: { h: HistoryStore } & Link
 
       {view === 'recap' && <RecapView h={h} />}
 
-      {view === 'habits' && (
+      {stats && view === 'habits' && (
         <>
           <div className="grid">
             <Panel title="Tes époques" hint="artiste dominant, mois par mois">
@@ -264,7 +257,7 @@ function HistoryView({ h, onOpenRule, onOpenArtist }: { h: HistoryStore } & Link
                   {stats.obsessions.map((o) => {
                     const t = h.tracks[o.track];
                     return (
-                      <TrackRow key={o.track} image={imageOf(t.key)} title={t.name} subtitle={`${t.artist} · à partir du ${new Date(o.start).toLocaleDateString('fr-FR')}`} href={t.key.startsWith('n:') ? undefined : trackUrl(t.key)} meta={`${o.count}× en 14 j`} />
+                      <TrackRow key={o.track} image={imageOf(t.key)} title={t.name} subtitle={`${t.artist} · à partir du ${new Date(o.start).toLocaleDateString('fr-FR')}`} href={t.key.startsWith('n:') ? undefined : trackUrl(t.key)} meta={`${o.count}× en 14 j`} menu={menuOf(t)} />
                     );
                   })}
                 </ul>
@@ -278,7 +271,7 @@ function HistoryView({ h, onOpenRule, onOpenArtist }: { h: HistoryStore } & Link
                   {stats.skippedTracks.slice(0, 15).map((r) => {
                     const t = h.tracks[r.key as number];
                     return (
-                      <TrackRow key={t.key} image={imageOf(t.key)} title={t.name} subtitle={t.artist} href={t.key.startsWith('n:') ? undefined : trackUrl(t.key)} meta={`${Math.round(r.rate * 100)}% skip · ${r.plays}×`}>
+                      <TrackRow key={t.key} image={imageOf(t.key)} title={t.name} subtitle={t.artist} href={t.key.startsWith('n:') ? undefined : trackUrl(t.key)} meta={`${Math.round(r.rate * 100)}% skip · ${r.plays}×`} menu={menuOf(t)}>
                         {likedIds.has(t.key) && (
                           <AsyncButton onClick={() => unlikeTracks([t.key]).then((undo) => say(`« ${t.name} » retiré de tes likés.`, undo))} title="Retirer de tes titres likés">
                             Retirer le like
@@ -300,7 +293,7 @@ function HistoryView({ h, onOpenRule, onOpenArtist }: { h: HistoryStore } & Link
         </>
       )}
 
-      {view === 'time' && <TimeView h={h} stats={stats} imageOf={imageOf} />}
+      {stats && view === 'time' && <TimeView h={h} stats={stats} imageOf={imageOf} />}
 
       <ImportPanel />
     </div>
@@ -361,7 +354,7 @@ function TopTracks({ h, title, rows, imageOf, playlistName }: { h: HistoryStore;
       <ol className="rows numbered">
         {rows.slice(0, all ? 50 : 10).map((r) => {
           const t = h.tracks[r.key];
-          return <TrackRow key={t.key} image={imageOf(t.key)} title={t.name} subtitle={t.artist} href={t.key.startsWith('n:') ? undefined : trackUrl(t.key)} meta={`${r.streams}× · ${hours(r.ms)} h`} />;
+          return <TrackRow key={t.key} image={imageOf(t.key)} title={t.name} subtitle={t.artist} href={t.key.startsWith('n:') ? undefined : trackUrl(t.key)} meta={`${r.streams}× · ${hours(r.ms)} h`} menu={menuOf(t)} />;
         })}
       </ol>
       {rows.length > 10 && (
@@ -373,8 +366,12 @@ function TopTracks({ h, title, rows, imageOf, playlistName }: { h: HistoryStore;
   );
 }
 
-function MoodPanel({ h, period, features }: { h: HistoryStore; period: { from: number; to: number }; features: Parameters<typeof moodByMoment>[1] }) {
-  const m = useMemo(() => moodByMoment(h, features, period), [h, features, period]);
+function MoodPanel({ h, period, features }: { h: HistoryStore; period: { from: number; to: number }; features: FeatureStore }) {
+  // Seuls les titres écoutés comptent, et leur analyse ne change que quand il en arrive de nouvelles.
+  const known = Object.keys(features).length;
+  const span = { from: period.from, to: period.to };
+  const m = useHistoryQuery('mood', h, [features, span], `${known}:${JSON.stringify(span)}`);
+  if (!m) return null;
   const has = m.coverage > 0.05;
   return (
     <section className="panel">
@@ -397,7 +394,7 @@ function MoodPanel({ h, period, features }: { h: HistoryStore; period: { from: n
 }
 
 function LoyaltyPanel({ h }: { h: HistoryStore }) {
-  const rows = useMemo(() => loyalArtists(h), [h]);
+  const rows = useHistoryQuery('loyal', h, []) ?? [];
   return (
     <Panel title="Fidélité" hint="artistes écoutés sur le plus d’années différentes">
       <BarChart bars={rows.slice(0, 12).map((r) => ({ key: r.artist, label: r.artist, value: r.years }))} format={(v) => `${v} ans`} emptyText="Il faut au moins 3 ans d’historique." />
@@ -405,15 +402,19 @@ function LoyaltyPanel({ h }: { h: HistoryStore }) {
   );
 }
 
-function TimeView({ h, stats, imageOf }: { h: HistoryStore; stats: ReturnType<typeof computeHistoryStats>; imageOf: (k: string) => string | undefined }) {
-  const machine = useMemo(() => timeMachine(h), [h]);
-  const years = useMemo(() => yearsSummary(h), [h]);
-  const yearAgo = { from: Date.now() - 365 * 86_400_000, to: Infinity };
-  const contexts = useMemo(() => CONTEXTS.map((c) => ({ ...c, rows: topTracksWhere(h, yearAgo, c.test, 40) })), [h]);
+function TimeView({ h, stats, imageOf }: { h: HistoryStore; stats: HistoryStats; imageOf: (k: string) => string | undefined }) {
+  const today = new Date().setHours(0, 0, 0, 0);
+  const machine = useHistoryQuery('machine', h, [today]);
+  const years = useHistoryQuery('years', h, []);
+  const moments = useHistoryQuery('contexts', h, [{ from: today - 365 * 86_400_000, to: Infinity }]);
+  const contexts = CONTEXTS.map((c, i) => ({ ...c, rows: moments?.[i] ?? [] }));
   const month = MONTHS[new Date().getMonth()];
 
+  if (!machine || !years) return <Loading label="Lecture de tes écoutes" />;
   return (
     <>
+      <Timeline h={h} />
+
       <section className="panel">
         <header>
           <h3>Machine à remonter le temps</h3>

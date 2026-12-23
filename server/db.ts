@@ -73,6 +73,19 @@ db.exec(`
     progress TEXT
   );
   CREATE INDEX IF NOT EXISTS job_runs_user ON job_runs(user_id, id DESC);
+  CREATE TABLE IF NOT EXISTS push_devices (
+    endpoint TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS access_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
 `);
 
 // Date de la dernière connexion : l'autorisation Spotify expire six mois plus tard.
@@ -96,6 +109,8 @@ export function getMeta(key: string): string | undefined {
 export function setMeta(key: string, value: string) {
   db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
 }
+
+export const deleteMeta = (key: string) => db.prepare('DELETE FROM meta WHERE key = ?').run(key);
 
 // ---------- Utilisateurs ----------
 
@@ -155,6 +170,46 @@ export function sessionUser(id: string): string | undefined {
 }
 export const deleteSession = (id: string) => db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
 export const purgeSessions = () => db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
+
+// ---------- Appareils à notifier ----------
+
+export interface PushDevice {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}
+
+const MAX_DEVICES = 10;
+
+/** Un appareil n'appartient qu'à un compte : le dernier qui s'y est abonné. Au-delà de dix, le plus ancien est oublié. */
+export function addPushDevice(userId: string, d: PushDevice) {
+  db.prepare(
+    `INSERT INTO push_devices (endpoint, user_id, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth, created_at = excluded.created_at`,
+  ).run(d.endpoint, userId, d.p256dh, d.auth, new Date().toISOString());
+  db.prepare(
+    'DELETE FROM push_devices WHERE user_id = ? AND endpoint NOT IN (SELECT endpoint FROM push_devices WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?)',
+  ).run(userId, userId, MAX_DEVICES);
+}
+export const listPushDevices = (userId: string) => db.prepare('SELECT endpoint, p256dh, auth FROM push_devices WHERE user_id = ?').all(userId) as unknown as PushDevice[];
+export const removePushDevice = (userId: string, endpoint: string) => db.prepare('DELETE FROM push_devices WHERE user_id = ? AND endpoint = ?').run(userId, endpoint);
+
+// ---------- Demandes d'accès ----------
+
+export interface AccessRequest {
+  id: number;
+  email: string;
+  name: string;
+  createdAt: string;
+}
+
+export const addAccessRequest = (email: string, name: string) =>
+  db.prepare('INSERT INTO access_requests (email, name, created_at) VALUES (?, ?, ?)').run(email, name, new Date().toISOString());
+export const findAccessRequest = (email: string) => !!db.prepare('SELECT 1 FROM access_requests WHERE email = ?').get(email);
+export const countAccessRequests = () => (db.prepare('SELECT COUNT(*) AS n FROM access_requests').get() as { n: number }).n;
+export const listAccessRequests = () => db.prepare('SELECT id, email, name, created_at AS createdAt FROM access_requests ORDER BY id').all() as unknown as AccessRequest[];
+export const deleteAccessRequest = (id: number) => db.prepare('DELETE FROM access_requests WHERE id = ?').run(id);
+export const purgeAccessRequests = (before: string) => db.prepare('DELETE FROM access_requests WHERE created_at < ?').run(before);
 
 // ---------- Documents ----------
 

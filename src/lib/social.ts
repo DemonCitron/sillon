@@ -246,4 +246,70 @@ export function blend(me: TasteCard, them: TasteCard, size = 50): BlendTrack[] {
     .map((x) => x.t);
 }
 
+export interface GroupTrack {
+  uri: string;
+  name: string;
+  artist: string;
+  /** Prénoms de celles et ceux qui l'aiment. */
+  from: string[];
+}
+
+/**
+ * Mélange à plusieurs : jusqu'à un tiers de titres aimés par au moins deux personnes, puis un titre de chacun à son tour,
+ * pour que personne ne prenne toute la place. Le tirage favorise les préférés sans toujours donner les mêmes ;
+ * `avoid` (la fois d'avant) ne revient que s'il n'y a rien d'autre.
+ */
+export function blendAll(cards: TasteCard[], size = 50, avoid: Set<string> = new Set(), rand: () => number = Math.random): { tracks: GroupTrack[]; common: number } {
+  const songs = new Map<string, GroupTrack & { key: string; luck: number; owners: Set<number> }>();
+  cards.forEach((card, i) => {
+    for (const t of card.tracks) {
+      const key = songKey(t.name, t.artist);
+      const s = songs.get(key) ?? { key, uri: t.uri, name: t.name, artist: t.artist, from: [], luck: 0, owners: new Set() };
+      if (!s.owners.has(i)) {
+        s.owners.add(i);
+        s.from.push(card.name);
+        s.luck += t.w * (0.4 + 0.6 * rand());
+      }
+      songs.set(key, s);
+    }
+  });
+  const all = [...songs.values()].sort((a, b) => Number(avoid.has(a.uri)) - Number(avoid.has(b.uri)) || b.luck - a.luck);
+  const used = new Set<string>();
+  const perArtist = new Map<string, number>();
+  const take = (s: (typeof all)[number]) => {
+    const artist = normalizeName(s.artist);
+    if (used.has(s.key) || (perArtist.get(artist) ?? 0) >= 2) return false;
+    used.add(s.key);
+    perArtist.set(artist, (perArtist.get(artist) ?? 0) + 1);
+    return true;
+  };
+  const common: GroupTrack[] = [];
+  for (const s of all.filter((x) => x.owners.size > 1).sort((a, b) => Number(avoid.has(a.uri)) - Number(avoid.has(b.uri)) || b.owners.size - a.owners.size)) {
+    if (common.length >= Math.ceil(size / 3)) break;
+    if (take(s)) common.push(s);
+  }
+  const queues = cards.map((_, i) => all.filter((s) => s.owners.has(i)));
+  const rest: GroupTrack[] = [];
+  let progress = true;
+  while (progress && common.length + rest.length < size) {
+    progress = false;
+    for (const q of queues) {
+      if (common.length + rest.length >= size) break;
+      let s = q.shift();
+      while (s && !take(s)) s = q.shift();
+      if (!s) continue;
+      rest.push(s);
+      progress = true;
+    }
+  }
+  // Les titres communs sont répartis sur toute la playlist, le premier au début.
+  const total = common.length + rest.length;
+  const tracks: GroupTrack[] = [];
+  for (let i = 0, c = 0; i < total; i++) {
+    const s = c < common.length && (i >= (c * total) / common.length || !rest.length) ? common[c++] : (rest.shift() ?? common[c++]);
+    tracks.push({ uri: s.uri, name: s.name, artist: s.artist, from: s.from });
+  }
+  return { tracks, common: common.length };
+}
+
 export const familyLabel = (id: string) => FAMILY_BY_ID[id]?.label ?? id;

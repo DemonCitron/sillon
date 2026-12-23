@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { describeRule, generate } from '../lib/generator';
-import { suggestionsFor } from '../lib/home';
 import { KIND_LABELS, type Suggestion, type SuggestionKind } from '../lib/suggestions';
 import type { Rule } from '../lib/types';
 import { useStore } from '../store';
 import PlaylistPreview from './PlaylistPreview';
-import { stripEmoji } from './ui';
+import { Loading, stripEmoji } from './ui';
+import { CoverArt } from './visuals';
+import { useSuggestions } from './useSuggestions';
 
 const KIND_ORDER: SuggestionKind[] = ['ambiance', 'mood', 'rediscover', 'genre', 'era', 'artist'];
 
@@ -14,13 +15,14 @@ export default function Suggestions({ initial, onCustomize }: { initial?: string
   const store = useStore();
   const index = store.index!;
   const [seed, setSeed] = useState(42);
-  const suggestions = useMemo(() => suggestionsFor(index, store.artistName, seed), [index, store.artistName, seed]);
+  const loaded = useSuggestions(seed);
+  const suggestions = loaded ?? [];
   const [openId, setOpenId] = useState<string | null>(initial ?? null);
   const preview = useRef<HTMLDivElement>(null);
   // Arrivée depuis l'accueil : on amène l'aperçu sous les yeux.
   useEffect(() => {
-    if (initial) preview.current?.scrollIntoView?.({ block: 'start' });
-  }, [initial]);
+    if (initial && loaded) preview.current?.scrollIntoView?.({ block: 'start' });
+  }, [initial, !loaded]);
   const [rerolls, setRerolls] = useState<Record<string, number>>({});
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [batch, setBatch] = useState<{ done: number; total: number; errors: string[] } | null>(null);
@@ -56,14 +58,8 @@ export default function Suggestions({ initial, onCustomize }: { initial?: string
     if (ids.length) store.say(`${ids.length} playlist${ids.length > 1 ? 's' : ''} créée${ids.length > 1 ? 's' : ''} sur Spotify.`, store.undoCreation(...ids));
   };
 
-  if (!suggestions.length) {
-    return (
-      <div className="empty">
-        <h2>Encore un peu de patience</h2>
-        <p className="muted">Les idées de playlists arrivent au fil de l’analyse. Il faut au moins quinze titres par idée.</p>
-      </div>
-    );
-  }
+  if (!loaded) return <Loading label="Recherche des titres qui vont ensemble" />;
+  if (!suggestions.length) return <p className="info">Les idées de playlists arrivent au fil de l’analyse. Il faut au moins quinze titres par idée.</p>;
 
   return (
     <div className="suggestions">
@@ -125,6 +121,9 @@ export default function Suggestions({ initial, onCustomize }: { initial?: string
             {open && open.kind === kind && (
               <div className="sugg-preview" ref={preview}>
                 <div className="toolbar">
+                  <span className="hero-cover small-cover">
+                    <CoverArt title={stripEmoji(open.title)} />
+                  </span>
                   <h3>{open.title}</h3>
                   <span className="spacer" />
                   {!open.trackIds && (

@@ -1,16 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { builtInClientId, getClientId, getRedirectUri, login, setClientId } from '../lib/auth';
-import { serverLogin, type ServerConfig } from '../lib/remote';
+import { askAccess, inviteFrom, serverLogin, type ServerConfig } from '../lib/remote';
 import { Disc } from './visuals';
 
 interface Props {
   error: string | null;
   server: ServerConfig | null;
+  /** Code d'invitation présent dans l'adresse (« ?invite=… »). */
+  invite?: string | null;
   onDemo: () => void;
 }
 
 /** Une seule chose à faire : se connecter. Tout le reste est replié. */
-export default function Welcome({ error, server, onDemo }: Props) {
+export default function Welcome({ error, server, invite, onDemo }: Props) {
   const [ownApp, setOwnApp] = useState(false);
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -29,7 +31,8 @@ export default function Welcome({ error, server, onDemo }: Props) {
     }
   };
   const shown = localError ?? error;
-  const notInvited = !!server && !!error?.includes('pas encore autorisé');
+  const notInvited = !!server && (!!server.access || !!error?.includes('pas encore autorisé'));
+  const invited = useInvite(server ? invite : null, !!server);
 
   return (
     <div className="welcome">
@@ -42,7 +45,7 @@ export default function Welcome({ error, server, onDemo }: Props) {
         <h1>Ta musique, enfin rangée.</h1>
         <p className="lead">Des playlists prêtes à écouter, faites avec tes propres titres, et ce que tes écoutes racontent de toi.</p>
 
-        {notInvited ? <NotInvited server={server!} /> : shown && <p className="error-text">{shown}</p>}
+        {notInvited ? <NotInvited server={server!} /> : invited ? <Invited {...invited} /> : shown && <p className="error-text">{shown}</p>}
 
         <button className="primary wide big" onClick={connect} disabled={busy}>
           {busy ? 'Ouverture de Spotify…' : error ? 'Réessayer avec Spotify' : 'Se connecter avec Spotify'}
@@ -65,9 +68,12 @@ function NotInvited({ server }: { server: ServerConfig }) {
   return (
     <div className="panel access-help">
       <p>
-        <strong>Il te manque une invitation.</strong> Demande un accès à la personne qui gère Sillon, en lui donnant l’adresse e-mail de ton compte
-        Spotify. Ensuite, reconnecte-toi.
+        <strong>Il te manque une invitation.</strong>{' '}
+        {server.access
+          ? 'Spotify n’ouvre Sillon qu’aux personnes ajoutées une par une.'
+          : 'Demande un accès à la personne qui gère Sillon, en lui donnant l’adresse e-mail de ton compte Spotify. Ensuite, reconnecte-toi.'}
       </p>
+      {server.access && <AskForm asked={server.access === 'asked'} />}
       {server.adminContact && <p>Contact : {server.adminContact}</p>}
       <details>
         <summary className="small">C’est moi qui gère ce serveur</summary>
@@ -80,6 +86,91 @@ function NotInvited({ server }: { server: ServerConfig }) {
         </p>
       </details>
     </div>
+  );
+}
+
+const K_INVITE = 'sillon.invite';
+
+/** L'invitation reste valable après un rechargement de la page : son adresse, elle, est nettoyée tout de suite. */
+function useInvite(fromUrl: string | null | undefined, active: boolean) {
+  const [state, setState] = useState<{ code: string; from: string; asked: boolean } | null>(null);
+  useEffect(() => {
+    if (!active) return;
+    const saved = JSON.parse(localStorage.getItem(K_INVITE) ?? 'null') as { code: string; asked: boolean } | null;
+    const code = fromUrl ?? saved?.code;
+    if (!code) return;
+    const asked = saved?.code === code && saved.asked;
+    inviteFrom(code).then(
+      ({ from }) => {
+        localStorage.setItem(K_INVITE, JSON.stringify({ code, asked }));
+        setState({ code, from, asked });
+      },
+      // Lien expiré : si la demande est partie, la suite est la même.
+      () => (asked ? setState({ code, from: '', asked }) : localStorage.removeItem(K_INVITE)),
+    );
+  }, []);
+  return state;
+}
+
+function Invited({ code, from, asked }: { code: string; from: string; asked: boolean }) {
+  return (
+    <div className="panel access-help">
+      <p>
+        <strong>{from ? `${from} t’invite sur Sillon.` : 'On t’invite sur Sillon.'}</strong>
+      </p>
+      <ol>
+        <li>Laisse ici l’e-mail de ton compte Spotify.</li>
+        <li>{from || 'La personne qui t’invite'} t’ajoute, puis te prévient.</li>
+        <li>Reviens te connecter avec Spotify.</li>
+      </ol>
+      <AskForm asked={asked} invite={code} onSent={() => localStorage.setItem(K_INVITE, JSON.stringify({ code, asked: true }))} />
+    </div>
+  );
+}
+
+function AskForm({ asked, invite, onSent }: { asked: boolean; invite?: string; onSent?: () => void }) {
+  const [sent, setSent] = useState(asked);
+  const [busy, setBusy] = useState(false);
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  if (sent) {
+    return (
+      <p className="success" role="status">
+        Demande envoyée. Dès qu’on te prévient, reviens te connecter ici.
+      </p>
+    );
+  }
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await askAccess({ name, email, invite });
+      onSent?.();
+      setSent(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form className="ask" onSubmit={submit}>
+      <label className="field">
+        <span>Ton prénom</span>
+        <input value={name} onChange={(e) => setName(e.target.value)} autoComplete="given-name" maxLength={60} required />
+      </label>
+      <label className="field">
+        <span>L’e-mail de ton compte Spotify</span>
+        <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" maxLength={254} required />
+      </label>
+      {error && <p className="error-text small">{error}</p>}
+      <button className="primary" disabled={busy}>
+        {busy ? 'Envoi…' : 'Demander un accès'}
+      </button>
+      <p className="muted small">Ton adresse ne sert qu’à t’ajouter dans Spotify. Elle est effacée une fois que c’est fait.</p>
+    </form>
   );
 }
 

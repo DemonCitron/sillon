@@ -17,10 +17,12 @@ import { buildRecap, monthPeriod, recapText, yearPeriod } from '../src/lib/recap
 import { authorizationExpiry, daysBeforeExpiry, EXPIRY_WARNING_DAYS } from '../src/lib/scopes';
 import { radarArtists, radarTracks, releaseRadar } from '../src/lib/radar';
 import { encode } from '../src/lib/serialize';
+import { blendAll } from '../src/lib/social';
 import * as sp from '../src/lib/spotify';
 import { syncLibrary } from '../src/lib/sync';
 import { addBackup, backupOf, snapshot } from '../src/lib/tools';
 import type { FeatureStore, Library, PlaylistBackup, SavedPlaylist, Settings, TagStore } from '../src/lib/types';
+import { sharedCards, tasteCard } from './cards';
 import { config } from './config';
 import { ALL_DOCS, db, docRevs, getDoc, getDocRaw, getUser, putDoc, updateDoc } from './db';
 import { notify } from './notify';
@@ -57,7 +59,7 @@ function loadIndex(userId: string) {
 function managedPlaylistIds(userId: string): Set<string> {
   const a = automations(userId);
   const ids = (getDoc<SavedPlaylist[]>(userId, 'saved') ?? []).map((s) => s.spotifyId);
-  for (const p of [a.radar, a.timeMachine, a.monthlyTop]) if (p.playlistId) ids.push(p.playlistId);
+  for (const p of [a.radar, a.timeMachine, a.monthlyTop, a.shared]) if (p.playlistId) ids.push(p.playlistId);
   return new Set(ids);
 }
 
@@ -89,7 +91,7 @@ export function mergeHistory(userId: string, plays: RawPlay[], files: string[] =
  * Récupère (ou recrée si elle a été supprimée) la playlist Spotify d'une playlist automatique,
  * et mémorise son id dans la configuration.
  */
-async function ensureAutoPlaylist(userId: string, key: 'radar' | 'timeMachine' | 'monthlyTop', description: string): Promise<string> {
+async function ensureAutoPlaylist(userId: string, key: 'radar' | 'timeMachine' | 'monthlyTop' | 'shared', description: string): Promise<string> {
   const conf = automations(userId)[key] as AutoPlaylist;
   if (conf.playlistId) {
     try {
@@ -346,6 +348,26 @@ async function monthlyTop({ userId }: TaskContext): Promise<TaskResult> {
   return `${label} : ${uris.length} titres`;
 }
 
+/** Playlist commune : les goûts de plusieurs comptes, renouvelés à chaque passage. Qui ne partage plus sa carte n'y est plus. */
+async function shared({ userId }: TaskContext): Promise<TaskResult> {
+  const conf = automations(userId).shared;
+  requireLibrary(userId);
+  const mine = tasteCard(userId)!;
+  const others = sharedCards(userId).filter((o) => conf.members.includes(o.id));
+  if (!others.length) throw new Error('Choisis au moins une personne qui partage sa carte (Stats › Amis)');
+  const { tracks, common } = blendAll([mine, ...others.map((o) => o.card)], conf.size, new Set(autoState(userId).sharedLast));
+  if (!tracks.length) throw new Error('Vos cartes ne contiennent encore aucun titre');
+  const uris = tracks.map((t) => t.uri);
+  const names = [mine, ...others.map((o) => o.card)].map((c) => c.name);
+  const who = `${names.slice(0, -1).join(', ')} et ${names.at(-1)}`;
+  const id = await ensureAutoPlaylist(userId, 'shared', `Les goûts de ${who}, mélangés — Sillon, ${new Date().toLocaleDateString('fr-FR', { timeZone: config.timezone })}`);
+  await sp.setPlaylistItems(id, uris);
+  updateDoc<Partial<AutoState>>(userId, 'autostate', (s) => ({ ...emptyAutoState(), ...s, sharedLast: uris }));
+  const summary = `${uris.length} titres${common ? `, dont ${common} que vous êtes plusieurs à aimer` : ''}`;
+  for (const u of [userId, ...others.map((o) => o.id)]) await notify(u, 'playlist', `« ${conf.name} » est prête`, `${who} : ${summary}`, sp.playlistUrl(id));
+  return `${who} : ${summary}`;
+}
+
 /** Sauvegarde : instantané des playlists + export JSON complet sur disque (avec rétention). */
 async function backup({ userId }: TaskContext): Promise<TaskResult> {
   const keep = automations(userId).backups.keep;
@@ -454,6 +476,7 @@ export const TASKS: Record<RunnableJob, (ctx: TaskContext) => Promise<TaskResult
   radar,
   timeMachine: timeMachineTask,
   monthlyTop,
+  shared,
   recap,
   lastfm,
   backup,

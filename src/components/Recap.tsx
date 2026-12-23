@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { HistoryStore } from '../lib/history';
-import { computeHistoryStats, rankedUris } from '../lib/historyStats';
+import { useHistoryQuery } from '../lib/background';
+import { rankedUris } from '../lib/historyStats';
 import { buildRecap, formatDuration, recapPeriods, type Recap } from '../lib/recap';
 import { trackUrl } from '../lib/spotify';
 import { useStore } from '../store';
@@ -81,7 +82,7 @@ export default function RecapView({ h }: { h: HistoryStore }) {
   const uris = useMemo(() => (r ? rankedUris(h, r.ranking) : []), [h, r]);
   const imageOf = (key: string) => store.library?.tracks[key]?.album.image;
   const [story, setStory] = useState(false);
-  const heatmap = useMemo(() => (story && period ? computeHistoryStats(h, period).heatmap : null), [story, h, period]);
+  const heatmap = useHistoryQuery('stats', h, [{ from: period?.from ?? 0, to: period?.to ?? 0 }])?.heatmap;
   const actions = r && (
     <>
       <AsyncButton onClick={async () => download(`sillon-retro-${slug(r.label)}.png`, await renderRecap(r, store.library?.user.name ?? ''))}>
@@ -154,7 +155,7 @@ export default function RecapView({ h }: { h: HistoryStore }) {
                 <h4>Titres</h4>
                 <ol className="rows numbered">
                   {r.topTracks.map((t) => (
-                    <TrackRow key={t.key} image={imageOf(t.key)} title={t.name} subtitle={t.artist} href={t.key.startsWith('n:') ? undefined : trackUrl(t.key)} meta={`${t.streams}×`} />
+                    <TrackRow key={t.key} image={imageOf(t.key)} title={t.name} subtitle={t.artist} href={t.key.startsWith('n:') ? undefined : trackUrl(t.key)} meta={`${t.streams}×`} menu={t.key.startsWith('n:') ? undefined : { id: t.key, name: t.name, artist: t.artist }} />
                   ))}
                 </ol>
               </div>

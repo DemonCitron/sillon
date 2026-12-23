@@ -1,10 +1,11 @@
-// Notifications sortantes : ntfy (appli mobile gratuite), Discord, ou webhook générique.
+// Notifications sortantes : l'app installée (Web Push), ntfy (appli mobile gratuite), Discord, ou webhook générique.
 import { withDefaults, type Automations } from '../src/lib/automations';
 import { config } from './config';
 import { getDoc } from './db';
+import { push } from './push';
 
-/** `session` (connexion Spotify à renouveler) et `recap` partent toujours : le bilan a son propre interrupteur. */
-export type NotifyEvent = 'releases' | 'playlist' | 'failure' | 'session' | 'recap' | 'test';
+/** `session` (connexion Spotify à renouveler), `access` (demande d'accès) et `recap` partent toujours : le bilan a son propre interrupteur. */
+export type NotifyEvent = 'releases' | 'playlist' | 'failure' | 'session' | 'recap' | 'access' | 'test';
 
 export async function notify(userId: string, event: NotifyEvent, title: string, message: string, url?: string): Promise<string[]> {
   const n = withDefaults(getDoc<Partial<Automations>>(userId, 'automations')).notifications;
@@ -23,6 +24,12 @@ export async function notify(userId: string, event: NotifyEvent, title: string, 
       errors.push(`${name} : ${e instanceof Error ? e.message : e}`);
     }
   };
+  try {
+    const devices = await push(userId, { title, body: message, url: link });
+    if (devices) sent.push(devices > 1 ? `l’app (${devices} appareils)` : 'l’app');
+  } catch (e) {
+    errors.push(`app : ${e instanceof Error ? e.message : e}`);
+  }
   if (n.ntfyUrl) {
     // Titre et lien en paramètres d'URL : les en-têtes HTTP n'acceptent pas l'UTF-8.
     const u = new URL(n.ntfyUrl);
@@ -33,7 +40,7 @@ export async function notify(userId: string, event: NotifyEvent, title: string, 
   }
   if (n.discordUrl) {
     await attempt('Discord', () =>
-      fetch(n.discordUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: `**${title}**\n${message}\n<${link}>`.slice(0, 1900) }) }),
+      fetch(n.discordUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: `**${title}**\n${message}\n<${link}>`.slice(0, 1900), allowed_mentions: { parse: [] } }) }),
     );
   }
   if (n.webhookUrl) {

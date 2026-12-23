@@ -46,7 +46,7 @@ export default function SwipeCard({ right, left, onRight, onLeft, children }: { 
         style={{ transform: dx ? `translateX(${dx}px) rotate(${(dx / 40).toFixed(2)}deg)` : undefined }}
         onDragStart={(e) => e.preventDefault()}
         onPointerDown={(e) => {
-          if (state !== 'idle' || (e.target as HTMLElement).closest('button, a, select')) return;
+          if (state !== 'idle' || (e.target as HTMLElement).closest('button, a, select, .popover-back')) return;
           start.current = { x: e.clientX, id: e.pointerId };
           e.currentTarget.setPointerCapture?.(e.pointerId);
           setState('drag');

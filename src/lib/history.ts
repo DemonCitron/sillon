@@ -154,13 +154,21 @@ export function mergePlays(store: HistoryStore, incoming: RawPlay[], fileNames: 
   // Permet de rattacher une écoute sans URI (export basique) à un titre dont on connaît l'URI.
   const nameToKey = new Map<string, string>();
   for (const t of tracks) if (!t.key.startsWith('n:')) nameToKey.set(nameKey(t.artist, t.name), t.key);
+  // Un export répète les mêmes titres des milliers de fois : leur nom n'est nettoyé qu'une fois.
+  const cleaned = new Map<string, string>();
+  const cleanKey = (p: RawPlay) => {
+    const raw = `${p.artist}\u0000${p.name}`;
+    let k = cleaned.get(raw);
+    if (k === undefined) cleaned.set(raw, (k = nameKey(p.artist, p.name)));
+    return k;
+  };
   for (const p of incoming) {
     const id = spotifyIdFromUri(p.uri);
-    if (id) nameToKey.set(nameKey(p.artist, p.name), id);
+    if (id) nameToKey.set(cleanKey(p), id);
   }
 
   const indexOf = (p: RawPlay): number => {
-    const key = spotifyIdFromUri(p.uri) ?? nameToKey.get(nameKey(p.artist, p.name)) ?? nameKey(p.artist, p.name);
+    const key = spotifyIdFromUri(p.uri) ?? nameToKey.get(cleanKey(p)) ?? cleanKey(p);
     let i = byKey.get(key);
     if (i === undefined) {
       i = tracks.length;

@@ -3,6 +3,8 @@ import { login } from '../lib/auth';
 import { serverLogin } from '../lib/remote';
 import { ACCENTS, loadTheme, saveTheme, THEME_MODES, type Theme } from '../lib/theme';
 import { download } from './share';
+import InvitePanel from './Invite';
+import PushToggle from './PushToggle';
 import { AsyncButton } from './ui';
 import { useStore } from '../store';
 
@@ -122,6 +124,18 @@ export default function SettingsPage() {
           </label>
         </section>
       )}
+
+      {store.server && (
+        <section className="panel">
+          <h3>Notifications</h3>
+          <PushToggle />
+          <p className="muted small">
+            Le choix de ce qui est envoyé, ntfy et Discord sont dans <a href="#/reglages/automatisations">Automatisations</a>.
+          </p>
+        </section>
+      )}
+
+      <InvitePanel />
 
       {!store.server && (
       <section className="panel">

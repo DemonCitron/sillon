@@ -1,7 +1,9 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { authorizedAt, hasScope, isSessionExpired, logout as clearTokens, missingScopes, onSessionExpired } from './lib/auth';
 import { JOB_LABELS, withDefaults, type Automations, type JobKind, type Schedule } from './lib/automations';
+import { bodiesInBackground, importInBackground } from './lib/background';
 import { demoPersistence, localPersistence, serverPersistence } from './lib/persistence';
+import { disablePush } from './lib/push';
 import * as remote from './lib/remote';
 import { coverJpeg, defaultCover, type CoverSpec } from './lib/cover';
 import { describeExport, EXPORT_DOCS, mergeDoc, parseFullExport, type ExportDoc, type FullExport } from './lib/fullExport';
@@ -15,9 +17,10 @@ import { applyManualEdits } from './lib/editor';
 import type { DemoData } from './lib/demo';
 import { fetchArtistTags, fetchAudioFeatures, pendingAnalysis } from './lib/enrich';
 import { defaultRule, EmptyResultError, livingRefresh } from './lib/generator';
-import { emptyHistory, mergePlays, playsFromApi, readExportFiles, type HistoryStore, type RawPlay } from './lib/history';
+import { emptyHistory, mergePlays, playsFromApi, type HistoryStore, type RawPlay } from './lib/history';
 import { mostPlayedIds } from './lib/historyStats';
 import { HttpError, isAbort } from './lib/http';
+import { createHub, useHub, type Hub } from './lib/hub';
 import { artistsByImportance, buildIndex, type EnrichedTrack, type LibraryIndex } from './lib/indexer';
 import type { Recommendation } from './lib/recommend';
 import type { TasteCard } from './lib/social';
@@ -150,7 +153,9 @@ export interface PlaylistEdit {
 
 export class PlaylistConflictError extends Error {}
 
-const Ctx = createContext<Store | null>(null);
+const Ctx = createContext<Hub<Store> | null>(null);
+/** Fonctions qui dépendent des données : un composant qui les utilise se redessine quand elles changent. */
+const DATA_FUNCTIONS: ReadonlySet<keyof Store> = new Set(['artistName', 'playlistName', 'undo'] as const);
 
 const DEFAULT_SETTINGS: Settings = {
   lastfmKey: '',
@@ -310,7 +315,8 @@ export function StoreProvider({ children, onLogout, server = null, demo = null }
       setServerJobs((prev) => {
         // Une tâche vient de se terminer : ses résultats sont à recharger.
         if (prev && prev.running.length > j.running.length) void reloadChanged();
-        return j;
+        // Rien de neuf (le cas presque toujours, relu toutes les 30 s) : rien à redessiner.
+        return JSON.stringify(prev) === JSON.stringify(j) ? prev : j;
       });
     } catch {
       /* réessai au prochain tour */
@@ -1000,16 +1006,24 @@ export function StoreProvider({ children, onLogout, server = null, demo = null }
   // ---- Historique ----
 
   const importHistory = async (files: FileList | File[]) => {
-    const { plays, names, skipped } = await readExportFiles(files);
+    // Lecture et fusion se font à part : quelques centaines de milliers d'écoutes figeraient l'écran.
+    const list = Array.from(files);
     if (persist.server) {
-      const { added } = await remote.importPlays(plays, names);
+      const { bodies, names, skipped } = await bodiesInBackground(list);
+      const { added } = await remote.importPlays(bodies);
       setters.history((await persist.load<HistoryStore>('history')) as never);
       setNotice(`${added.toLocaleString('fr-FR')} écoutes importées sur le serveur depuis ${names.length} fichier(s).`);
       return { added, skipped };
     }
-    const added = mergeIntoHistory(plays, names);
-    setNotice(`${added.toLocaleString('fr-FR')} écoutes importées depuis ${names.length} fichier(s).`);
-    return { added, skipped };
+    for (;;) {
+      const base = historyRef.current;
+      const { store, added, names, skipped } = await importInBackground(base ?? emptyHistory(), list);
+      // Des écoutes sont arrivées pendant la lecture : on recommence avec elles, pour n'en perdre aucune.
+      if (historyRef.current !== base) continue;
+      if (store) commitHistory(store);
+      setNotice(`${added.toLocaleString('fr-FR')} écoutes importées depuis ${names.length} fichier(s).`);
+      return { added, skipped };
+    }
   };
 
   const importLastfm = async () => {
@@ -1130,7 +1144,7 @@ export function StoreProvider({ children, onLogout, server = null, demo = null }
   const logout = () => {
     cancel();
     if (persist.demo) onLogout();
-    else if (persist.server) void remote.serverLogout().then(onLogout);
+    else if (persist.server) void disablePush().catch(() => undefined).then(remote.serverLogout).then(onLogout);
     else {
       clearTokens();
       onLogout();
@@ -1153,7 +1167,17 @@ export function StoreProvider({ children, onLogout, server = null, demo = null }
 
   const missing = demo ? false : server ? serverScope !== null && requiredMissing(serverScope).length > 0 : missingScopes().length > 0;
   const loginDate = demo ? undefined : server ? server.user?.authorizedAt : authorizedAt();
-  const session = { expired, daysLeft: loginDate ? daysBeforeExpiry(loginDate) : undefined };
+  const daysLeft = loginDate ? daysBeforeExpiry(loginDate) : undefined;
+  const session = useMemo(() => ({ expired, daysLeft }), [expired, daysLeft]);
+  const analysis = useMemo(() => ({ ...pending, paused, failed: analysisFailed }), [pending, paused, analysisFailed]);
+  const undo = useMemo(() => {
+    const fn = toast?.undo;
+    if (!fn) return null;
+    return () => {
+      setNotice(null);
+      fn().then(() => setNotice('Annulé.'), (e) => setError(`Annulation impossible : ${message(e)}`));
+    };
+  }, [toast]);
   const needsReauth = expired || missing;
   const playlistName = useCallback(
     (id: string) => library?.playlists.find((p) => p.id === id)?.name ?? saved.find((s) => s.spotifyId === id)?.name,
@@ -1175,14 +1199,8 @@ export function StoreProvider({ children, onLogout, server = null, demo = null }
     task: task ?? serverTask,
     error,
     notice: toast?.text ?? null,
-    undo: toast?.undo
-      ? () => {
-          const fn = toast.undo!;
-          setNotice(null);
-          fn().then(() => setNotice('Annulé.'), (e) => setError(`Annulation impossible : ${message(e)}`));
-        }
-      : null,
-    analysis: { ...pending, paused, failed: analysisFailed },
+    undo,
+    analysis,
     needsReauth,
     session,
     workerError,
@@ -1243,11 +1261,15 @@ export function StoreProvider({ children, onLogout, server = null, demo = null }
     runServerJob,
     setLivingSchedule,
   };
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+  const [hub] = useState(() => createHub(value));
+  // Avant l'affichage : les composants concernés se redessinent dans la foulée, sans image intermédiaire.
+  useLayoutEffect(() => hub.set(value));
+  return <Ctx.Provider value={hub}>{children}</Ctx.Provider>;
 }
 
+/** Données et actions de l'app. Le composant n'est redessiné que si une donnée qu'il a lue change. */
 export function useStore(): Store {
-  const s = useContext(Ctx);
-  if (!s) throw new Error('useStore hors StoreProvider');
-  return s;
+  const hub = useContext(Ctx);
+  if (!hub) throw new Error('useStore hors StoreProvider');
+  return useHub(hub, DATA_FUNCTIONS);
 }

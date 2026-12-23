@@ -37,7 +37,7 @@ describe('démo', () => {
     await settle(20);
     expect(text()).toContain('Tu explores la démo');
     const seen = new Set<string>();
-    const pages = ['accueil', 'creer/simple', 'creer/idees', 'creer/sur-mesure', 'playlists', 'playlists/ranger/a-ranger', 'playlists/ranger/pas-likes', 'playlists/ranger/sante', 'playlists/ranger/artistes', 'playlists/ranger/sauvegardes', 'decouvrir', 'stats/ecoutes', 'stats/bibliotheque', 'stats/carte', 'stats/amis', 'reglages', 'artiste/demoArtist0x0'];
+    const pages = ['accueil', 'creer', 'creer/sur-mesure', 'playlists', 'playlists/ranger/a-ranger', 'playlists/ranger/pas-likes', 'playlists/ranger/sante', 'playlists/ranger/artistes', 'playlists/ranger/sauvegardes', 'decouvrir', 'stats/ecoutes', 'stats/bibliotheque', 'stats/carte', 'stats/amis', 'reglages', 'artiste/demoArtist0x0', 'comme/demoTrack0000'];
     for (const p of pages) {
       await goTo(`#/${p}`);
       expect(main().textContent!.length, p).toBeGreaterThan(80);

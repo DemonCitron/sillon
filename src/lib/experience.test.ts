@@ -5,7 +5,8 @@ import { buildDemo } from './demo';
 import { pendingAnalysis } from './enrich';
 import { generate } from './generator';
 import type { HistoryStore } from './history';
-import { dailyPicks, homeWeek, suggestionsFor } from './home';
+import { dailyPicks, homeWeek } from './home';
+import { buildSuggestions } from './suggestions';
 import { buildIndex } from './indexer';
 import { applyLibraryOp } from './libraryOps';
 import { chosen, defaultPhrase, phraseChoices, phraseRule } from './phrase';
@@ -62,7 +63,7 @@ describe('accueil', () => {
     expect(homeWeek(null)).toBeNull();
   });
   it('propose des idées variées, sans doublon, différentes d’un jour à l’autre', () => {
-    const all = suggestionsFor(index, name);
+    const all = buildSuggestions(index, name);
     const today = dailyPicks(all, 6, 100);
     expect(new Set(today.map((s) => s.id)).size).toBe(6);
     expect(new Set(today.map((s) => s.kind)).size).toBeGreaterThan(2);

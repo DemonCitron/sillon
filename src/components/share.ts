@@ -17,3 +17,17 @@ export function clip(g: CanvasRenderingContext2D, text: string, width: number): 
   while (t.length > 1 && g.measureText(`${t}…`).width > width) t = t.slice(0, -1);
   return `${t.trimEnd()}…`;
 }
+
+/** Feuille de partage du téléphone, sinon presse-papiers. `false` si la personne a refermé la feuille. */
+export async function shareText(text: string): Promise<'shared' | 'copied' | false> {
+  if (navigator.share && matchMedia('(pointer: coarse)').matches) {
+    try {
+      await navigator.share({ text });
+      return 'shared';
+    } catch (e) {
+      if (e instanceof DOMException && e.name === 'AbortError') return false;
+    }
+  }
+  await navigator.clipboard.writeText(text);
+  return 'copied';
+}

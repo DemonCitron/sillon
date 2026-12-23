@@ -2,7 +2,7 @@
 import type { HistoryStore } from './history';
 import { computeHistoryStats, topTracksWhere, type Ranked } from './historyStats';
 import type { LibraryIndex } from './indexer';
-import { buildSuggestions, type Suggestion, type SuggestionKind } from './suggestions';
+import { suggestionSteps, type Suggestion, type SuggestionKind } from './suggestions';
 
 const DAY = 86_400_000;
 export const WEEKDAYS = ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche'];
@@ -51,7 +51,7 @@ export function homeWeek(h: HistoryStore | null): HomeWeek | null {
       label: `${WEEKDAYS[best.day]} ${best.slot.id}`,
       minutes: Math.round(best.minutes),
       ratio: average ? best.minutes / average : 1,
-      tracks: topTracksWhere(h, period, (d) => d.getDay() === jsDay && d.getHours() >= best.slot.from && d.getHours() < best.slot.to, 60),
+      tracks: topTracksWhere(h, period, (day, hour) => day === jsDay && hour >= best.slot.from && hour < best.slot.to, 60),
     };
   }
   return { heatmap: s.heatmap, plays: s.streams, moment };
@@ -59,12 +59,28 @@ export function homeWeek(h: HistoryStore | null): HomeWeek | null {
 
 // Les suggestions regroupent toute la bibliothèque : calculées une fois par version de l'index, et partagées entre les écrans.
 const cache = new WeakMap<LibraryIndex, Map<number, Suggestion[]>>();
-export function suggestionsFor(index: LibraryIndex, artistName: (id: string) => string, seed = 42): Suggestion[] {
-  const bySeed = cache.get(index) ?? new Map<number, Suggestion[]>();
-  cache.set(index, bySeed);
-  let list = bySeed.get(seed);
-  if (!list) bySeed.set(seed, (list = buildSuggestions(index, artistName, seed)));
-  return list;
+/** Suggestions déjà calculées pour cette version de la bibliothèque. */
+export const knownSuggestions = (index: LibraryIndex, seed = 42): Suggestion[] | undefined => cache.get(index)?.get(seed);
+
+/** Calcule les suggestions par petites tranches, pour que l'écran réponde pendant ce temps. Renvoie de quoi arrêter. */
+export function loadSuggestions(index: LibraryIndex, artistName: (id: string) => string, seed: number, done: (list: Suggestion[]) => void): () => void {
+  const steps = suggestionSteps(index, artistName, seed);
+  let timer: ReturnType<typeof setTimeout>;
+  const slice = () => {
+    const until = performance.now() + 10;
+    for (;;) {
+      const s = steps.next();
+      if (s.done) {
+        const bySeed = cache.get(index) ?? new Map<number, Suggestion[]>();
+        cache.set(index, bySeed.set(seed, s.value));
+        return done(s.value);
+      }
+      if (performance.now() > until) break;
+    }
+    timer = setTimeout(slice, 0);
+  };
+  timer = setTimeout(slice, 0);
+  return () => clearTimeout(timer);
 }
 
 const ORDER: SuggestionKind[] = ['ambiance', 'rediscover', 'mood', 'genre', 'era', 'artist'];

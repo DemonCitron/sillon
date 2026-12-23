@@ -190,6 +190,8 @@ export interface Rule {
   maxTracks: number;
   /** Durée totale maximale de la playlist, en minutes. */
   maxMinutes?: number;
+  /** Durée visée à la minute près (un trajet), au lieu d'un simple maximum. */
+  exactMinutes?: boolean;
   maxPerArtist: number;
   /** Garde les différentes versions d'un même morceau (remaster, single / album…) ; dédoublonné sinon. */
   keepVersions?: boolean;

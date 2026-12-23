@@ -137,6 +137,11 @@ const rawOf = (t: Track): RawTrack => ({
   album: { id: t.album.id, name: t.album.name, release_date: t.album.releaseDate, total_tracks: t.album.totalTracks, images: [] },
 });
 
+const DEVICES = [
+  { id: 'demo', name: 'Enceinte de la démo', type: 'Speaker' },
+  { id: 'demo2', name: 'Téléphone de la démo', type: 'Smartphone' },
+];
+
 /** Juste ce qu'il faut de l'API Spotify : contenu des playlists, likes et lecteur. */
 function demoApi(library: Library, saved: SavedPlaylist[]): ApiHandler {
   const byUri = new Map(Object.values(library.tracks).map((t) => [t.uri, t]));
@@ -148,7 +153,7 @@ function demoApi(library: Library, saved: SavedPlaylist[]): ApiHandler {
   const versions = new Map<string, number>();
   let created = 0;
 
-  const player = { uris: [] as string[], at: 0, playing: false, position: 0, since: 0 };
+  const player = { uris: [] as string[], at: 0, playing: false, position: 0, since: 0, volume: 60, shuffle: false, device: 'demo' };
   const progress = () => player.position + (player.playing ? Date.now() - player.since : 0);
   const start = (at: number) => Object.assign(player, { at, position: 0, since: Date.now(), playing: true });
   const state = (): PlaybackState | undefined => {
@@ -159,7 +164,7 @@ function demoApi(library: Library, saved: SavedPlaylist[]): ApiHandler {
       track = byUri.get(player.uris[player.at]);
     }
     if (!track) return undefined;
-    return { is_playing: player.playing, progress_ms: progress(), device: { id: 'demo', name: 'Enceinte de la démo', type: 'Speaker', is_active: true, volume_percent: 60 }, shuffle_state: false, item: rawOf(track) };
+    return { is_playing: player.playing, progress_ms: progress(), device: { ...DEVICES.find((d) => d.id === player.device)!, is_active: true, volume_percent: player.volume }, shuffle_state: player.shuffle, item: rawOf(track) };
   };
 
   return (path, init) => {
@@ -170,7 +175,10 @@ function demoApi(library: Library, saved: SavedPlaylist[]): ApiHandler {
     const uris = (url.searchParams.get('uris') ?? '').split(',').filter(Boolean);
 
     if (p === '/me/player' && method === 'GET') return state();
-    if (p === '/me/player/devices') return { devices: [] };
+    if (p === '/me/player/devices') return { devices: state() ? DEVICES.map((d) => ({ ...d, is_active: d.id === player.device, volume_percent: player.volume })) : [] };
+    if (p === '/me/player/seek') return void Object.assign(player, { position: Number(url.searchParams.get('position_ms')), since: Date.now() });
+    if (p === '/me/player/volume') return void (player.volume = Number(url.searchParams.get('volume_percent')));
+    if (p === '/me/player/shuffle') return void (player.shuffle = url.searchParams.get('state') === 'true');
     if (p === '/me/player/play') {
       if (body.uris) {
         player.uris = body.uris;
@@ -182,7 +190,7 @@ function demoApi(library: Library, saved: SavedPlaylist[]): ApiHandler {
     if (p === '/me/player/next') return void start(Math.min(player.at + 1, Math.max(0, player.uris.length - 1)));
     if (p === '/me/player/previous') return void start(Math.max(0, player.at - 1));
     if (p === '/me/player/queue') return void player.uris.splice(player.at + 1, 0, url.searchParams.get('uri') ?? '');
-    if (p === '/me/player') return undefined;
+    if (p === '/me/player') return void (player.device = body.device_ids?.[0] ?? player.device);
 
     if (p === '/me/library/contains') return uris.map((u) => library_.has(u));
     if (p === '/me/library') {

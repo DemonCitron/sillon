@@ -1,12 +1,15 @@
 import { useMemo } from 'react';
+import { normalizeName } from '../lib/enrich';
 import { defaultRule } from '../lib/generator';
 import { rankedUris } from '../lib/historyStats';
-import { dailyPicks, homeWeek, suggestionsFor } from '../lib/home';
+import { useHistoryQuery } from '../lib/background';
+import { dailyPicks } from '../lib/home';
 import { computeStats } from '../lib/stats';
 import { inPlaylistsNotLiked, likedOrphans } from '../lib/tools';
 import type { Rule } from '../lib/types';
 import { useStore } from '../store';
-import { AsyncButton, stripEmoji } from './ui';
+import { AsyncButton, Loading, stripEmoji } from './ui';
+import { useSuggestions } from './useSuggestions';
 import { CoverArt, Disc } from './visuals';
 
 export type Go = (path: string) => void;
@@ -17,8 +20,16 @@ export default function Home({ go, onOpenRule, onOpenIdea }: { go: Go; onOpenRul
   const { history } = store;
   const library = store.library!;
   const index = store.index!;
-  const week = useMemo(() => homeWeek(history), [history]);
-  const picks = useMemo(() => dailyPicks(suggestionsFor(index, store.artistName)), [index, store.artistName]);
+  const week = useHistoryQuery('week', history, []);
+  const suggestions = useSuggestions();
+  const picks = useMemo(() => dailyPicks(suggestions ?? []), [suggestions]);
+  const forgotten = useHistoryQuery('forgotten', history, [new Date().setHours(0, 0, 0, 0)]);
+  // Un artiste différent chaque jour, parmi ceux qu'on a dans sa bibliothèque : sa fiche propose quoi réécouter.
+  const missed = useMemo(() => {
+    const ids = new Map(Object.values(library.artists).map((a) => [normalizeName(a.name), a.id]));
+    const known = (forgotten ?? []).flatMap((f) => (ids.has(normalizeName(f.name)) ? [{ ...f, id: ids.get(normalizeName(f.name))! }] : []));
+    return known[Math.floor(Date.now() / 86_400_000) % (known.length || 1)];
+  }, [forgotten, library]);
   const todo = useMemo(() => {
     const orphans = likedOrphans(index).length;
     const notLiked = inPlaylistsNotLiked(index).length;
@@ -39,7 +50,9 @@ export default function Home({ go, onOpenRule, onOpenIdea }: { go: Go; onOpenRul
     <div className="home">
       <section className="home-hero">
         <div>
-          {moment ? (
+          {history?.ts.length && !week ? (
+            <Loading label="Lecture de tes écoutes" />
+          ) : moment ? (
             <>
               <h1>Le {moment.label}, c’est ton moment.</h1>
               <p>
@@ -78,6 +91,7 @@ export default function Home({ go, onOpenRule, onOpenIdea }: { go: Go; onOpenRul
         <Disc heatmap={week?.heatmap} title="Ta semaine" subtitle={week ? 'touche un sillon' : 'à graver'} />
       </section>
 
+      {!suggestions && <Loading label="Recherche d’idées de playlists" />}
       {picks.length > 0 && (
         <section>
           <div className="section-head">
@@ -103,6 +117,14 @@ export default function Home({ go, onOpenRule, onOpenIdea }: { go: Go; onOpenRul
           <h2>À voir</h2>
         </div>
         <div className="todos">
+          {missed && (
+            <button className="todo" onClick={() => go(`/artiste/${missed.id}`)}>
+              <strong>{missed.name}, ça fait longtemps</strong>
+              <span>
+                {missed.streams} écoutes, mais plus rien depuis {missed.months} mois
+              </span>
+            </button>
+          )}
           {todo.map((t) => (
             <button key={t.to} className="todo" onClick={() => go(t.to)}>
               <strong>{t.title}</strong>

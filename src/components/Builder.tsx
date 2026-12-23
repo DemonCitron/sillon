@@ -4,6 +4,7 @@ import { defaultRule, formatMinutes, STAGE_PRESETS } from '../lib/generator';
 import { MOODS } from '../lib/moods';
 import type { Rule, SavedPlaylist, SortMode, Source, Stage } from '../lib/types';
 import { useStore } from '../store';
+import Icon from './icons';
 import PlaylistPreview from './PlaylistPreview';
 import { ChipSelect, RangeField, SortOptions, stripEmoji, type Option } from './ui';
 
@@ -107,9 +108,28 @@ export default function Builder({ initialRule, editing, onCancelEdit }: { initia
 
   const coverageWarning = index.coverage.features < 0.3;
 
+  // Téléphone : la playlist occupe l'écran, et les réglages montent du bas quand on en a besoin.
+  const [sheet, setSheet] = useState(false);
+  useEffect(() => {
+    if (!sheet) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setSheet(false);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [sheet]);
+
   return (
     <div className="builder">
-      <aside className="rules">
+      <button className="primary rules-open" onClick={() => setSheet(true)} aria-expanded={sheet} aria-controls="rules">
+        <Icon name="settings" size={18} /> Régler
+      </button>
+      {sheet && <div className="rules-back" onClick={() => setSheet(false)} />}
+      <aside className={sheet ? 'rules open' : 'rules'} id="rules" aria-label="Réglages de la playlist">
+        <div className="rules-head">
+          <strong>Réglages</strong>
+          <button className="primary small" onClick={() => setSheet(false)}>
+            Voir la playlist
+          </button>
+        </div>
         {editing ? (
           <div className="edit-banner">
             <span>
@@ -150,7 +170,7 @@ export default function Builder({ initialRule, editing, onCancelEdit }: { initia
               <span>Durée max</span>
               <select disabled={staged} value={rule.maxMinutes ?? 0} onChange={(e) => set({ maxMinutes: Number(e.target.value) || undefined })}>
                 <option value={0}>illimitée</option>
-                {DURATIONS.map((m) => (
+                {[...new Set([...DURATIONS, ...(rule.maxMinutes ? [rule.maxMinutes] : [])])].sort((a, b) => a - b).map((m) => (
                   <option key={m} value={m}>
                     {formatMinutes(m)}
                   </option>
@@ -162,6 +182,12 @@ export default function Builder({ initialRule, editing, onCancelEdit }: { initia
               <input type="number" min={0} max={50} value={rule.maxPerArtist || ''} placeholder="illimité" onChange={(e) => set({ maxPerArtist: Math.max(0, Number(e.target.value) || 0) })} />
             </label>
           </div>
+          {!!rule.maxMinutes && !staged && (
+            <label className="check">
+              <input type="checkbox" checked={!!rule.exactMinutes} onChange={(e) => set({ exactMinutes: e.target.checked || undefined })} />
+              Tomber pile sur cette durée (pour un trajet)
+            </label>
+          )}
           <label className="check">
             <input type="checkbox" checked={!rule.keepVersions} onChange={(e) => set({ keepVersions: !e.target.checked || undefined })} />
             Sans doublons (une seule version de chaque morceau : remaster, single / album…)

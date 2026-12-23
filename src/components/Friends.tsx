@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { serverFriends } from '../lib/remote';
-import { blend, buildTasteCard, compatibility, familyLabel, parseTasteCard, type TasteCard } from '../lib/social';
+import { serverFriends, type ServerFriends as ServerFriendsData } from '../lib/remote';
+import { blend, blendAll, buildTasteCard, compatibility, familyLabel, parseTasteCard, type TasteCard } from '../lib/social';
+import { playlistUrl } from '../lib/spotify';
 import { useStore } from '../store';
+import { JobRow, SchedulePicker } from './Automations';
 import { download, slug } from './share';
 import { AsyncButton, BarChart } from './ui';
 
@@ -148,6 +150,18 @@ export default function Friends() {
         </header>
         {error && <p className="error-text small">{error}</p>}
         {friends.length === 0 && <p className="muted small">Aucune carte importée pour l’instant.</p>}
+        {friends.length > 1 && (
+          <AsyncButton
+            onClick={async () => {
+              const { tracks, common } = blendAll([me, ...friends], 50);
+              const name = `Mélange ${[me, ...friends].map((f) => f.name).join(', ')}`.slice(0, 100);
+              const { count, undo } = await store.createSimplePlaylist(name, 'Nos titres en commun, puis un favori de chacun à son tour — Sillon', tracks.map((t) => t.uri));
+              store.say(`« ${name} » créée (${count} titres${common ? `, dont ${common} en commun` : ''}).`, undo);
+            }}
+          >
+            Mélanger nos goûts à tous
+          </AsyncButton>
+        )}
       </section>
 
       {friends.map((f) => (
@@ -160,12 +174,11 @@ export default function Friends() {
 /** Mode serveur : les comptes du même serveur qui partagent leur carte, sans échange de fichier. */
 function ServerFriends({ me }: { me: TasteCard }) {
   const store = useStore();
-  const [cards, setCards] = useState<TasteCard[] | null>(null);
+  const [friends, setFriends] = useState<ServerFriendsData | null>(null);
   useEffect(() => {
-    serverFriends()
-      .then((r) => setCards(r.cards))
-      .catch(store.report);
+    serverFriends().then(setFriends, store.report);
   }, []);
+  const people = friends?.people ?? [];
   return (
     <>
       <section className="panel">
@@ -177,16 +190,90 @@ function ServerFriends({ me }: { me: TasteCard }) {
           </label>
         </header>
         <p className="muted small">
-          {cards === null
+          {friends === null
             ? 'Chargement…'
-            : cards.length === 0
+            : people.length === 0
               ? 'Aucun autre compte de ce serveur ne partage sa carte pour l’instant.'
-              : `${cards.length} compte(s) partagent leur carte, toujours à jour.`}
-          {!store.settings.shareOnServer && ' Active le partage pour apparaître aussi chez eux.'}
+              : `$`}
+          {!store.settings.shareOnServer && ' Active le partage pour apparaître aussi chez eux, et dans leurs playlists communes.'}
         </p>
+        {friends?.shared.map((s) => (
+          <p key={s.playlistId} className="small">
+            {s.owner} a fait une playlist commune avec toi :{' '}
+            <a href={playlistUrl(s.playlistId)} target="_blank" rel="noreferrer">
+              {s.name} ↗
+            </a>
+          </p>
+        ))}
       </section>
-      {cards?.map((c) => <FriendPanel key={`srv-${c.name}`} me={me} them={c} live />)}
+      {people.length > 0 && <SharedPlaylist people={people} />}
+      {people.map((p) => (
+        <FriendPanel key={p.id} me={me} them={p.card} live />
+      ))}
     </>
+  );
+}
+
+/** Une playlist pour plusieurs comptes, refaite chaque semaine par le serveur. */
+function SharedPlaylist({ people }: { people: ServerFriendsData['people'] }) {
+  const store = useStore();
+  const conf = store.automations.shared;
+  const set = (patch: Partial<typeof conf>) => store.updateAutomations((a) => ({ ...a, shared: { ...a.shared, ...patch } }));
+  // Quelqu'un qui ne partage plus sa carte n'est plus proposé : on ne le compte pas.
+  const chosen = people.filter((p) => conf.members.includes(p.id));
+  const toggle = (id: string, on: boolean) => {
+    const members = on ? [...conf.members, id] : conf.members.filter((m) => m !== id);
+    set({ members, enabled: conf.enabled && members.length > 0 });
+  };
+  return (
+    <section className={conf.enabled ? 'panel auto on' : 'panel auto'}>
+      <header>
+        <label className="check auto-title">
+          <input type="checkbox" checked={conf.enabled} disabled={!chosen.length} onChange={(e) => set({ enabled: e.target.checked })} />
+          <h3>Playlist commune</h3>
+        </label>
+        {conf.playlistId && (
+          <a className="small" href={playlistUrl(conf.playlistId)} target="_blank" rel="noreferrer">
+            Ouvrir la playlist ↗
+          </a>
+        )}
+      </header>
+      <p className="muted small">
+        Vos titres en commun, puis un favori de chacun à son tour. Elle se renouvelle toute seule, avec d’autres titres à chaque fois. Elle est créée sur ton
+        compte : le lien suffit pour l’écouter et la suivre.
+      </p>
+      <div className="checks" role="group" aria-label="Avec qui">
+        {people.map((p) => (
+          <label key={p.id} className="check">
+            <input type="checkbox" checked={conf.members.includes(p.id)} onChange={(e) => toggle(p.id, e.target.checked)} /> {p.card.name}
+          </label>
+        ))}
+      </div>
+      {chosen.length > 0 ? (
+        <>
+          <div className="row wrap">
+            <SchedulePicker value={conf.schedule} onChange={(schedule) => set({ schedule })} />
+            <label className="field narrow">
+              <span>Titres</span>
+              <select value={conf.size} onChange={(e) => set({ size: Number(e.target.value) })}>
+                {[30, 50, 80, 100].map((n) => (
+                  <option key={n}>{n}</option>
+                ))}
+              </select>
+            </label>
+            {!conf.playlistId && (
+              <label className="field">
+                <span>Nom de la playlist (à la création)</span>
+                <input value={conf.name} onChange={(e) => set({ name: e.target.value })} />
+              </label>
+            )}
+          </div>
+          <JobRow kind="shared" />
+        </>
+      ) : (
+        <p className="small">Choisis avec qui la faire.</p>
+      )}
+    </section>
   );
 }
 

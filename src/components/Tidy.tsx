@@ -19,6 +19,8 @@ import {
 import type { Library, SortMode } from '../lib/types';
 import { useStore } from '../store';
 import SwipeCard from './SwipeCard';
+import TrackMenu, { menuTrack } from './TrackMenu';
+import { useWindowed } from './Windowed';
 import { AsyncButton, PlaylistPicker, SortOptions, SubTabs, TrackRow, useSelection } from './ui';
 
 type View = 'a-ranger' | 'pas-likes' | 'sante' | 'artistes' | 'sauvegardes';
@@ -75,6 +77,7 @@ function NotLiked({ tracks }: { tracks: EnrichedTrack[] }) {
   const [filter, setFilter] = useState('');
   const shown = filter ? tracks.filter((t) => t.track.playlists.includes(filter)) : tracks;
   const sel = useSelection(shown.map((t) => t.track.id));
+  const { ref, start, end, style } = useWindowed(shown.length);
   const target = sel.selected.size ? shown.filter((t) => sel.has(t.track.id)) : shown;
 
   return (
@@ -100,8 +103,8 @@ function NotLiked({ tracks }: { tracks: EnrichedTrack[] }) {
           ❤ Liker {sel.selected.size ? 'la sélection' : `les ${target.length}`}
         </AsyncButton>
       </div>
-      <ul className="rows">
-        {shown.slice(0, 300).map((t) => (
+      <ul className="rows" ref={ref as React.RefObject<HTMLUListElement>} style={style}>
+        {shown.slice(start, end).map((t) => (
           <TrackRow
             key={t.track.id}
             image={t.track.album.image}
@@ -110,12 +113,12 @@ function NotLiked({ tracks }: { tracks: EnrichedTrack[] }) {
             href={trackUrl(t.track.id)}
             selected={sel.has(t.track.id)}
             onSelect={(v) => sel.set(t.track.id, v)}
+            menu={menuTrack(t.track)}
           >
             <AsyncButton title="Liker" onClick={() => store.likeTracks([t.track.id]).then((undo) => store.say(`« ${t.track.name} » liké.`, undo))}>❤</AsyncButton>
           </TrackRow>
         ))}
       </ul>
-      {shown.length > 300 && <p className="muted small">… et {shown.length - 300} autres (l’action groupée les inclut).</p>}
     </section>
   );
 }
@@ -233,6 +236,7 @@ function Orphans({ tracks }: { tracks: EnrichedTrack[] }) {
             <button className="ghost small" onClick={skip}>
               Passer (S)
             </button>
+            <TrackMenu track={menuTrack(current.track)} />
           </span>
         </div>
       </div>

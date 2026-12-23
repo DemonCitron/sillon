@@ -5,33 +5,35 @@ import Icon, { type IconName } from './components/icons';
 import PlayerBar from './components/PlayerBar';
 import TaskBar from './components/TaskBar';
 import Toast from './components/Toast';
-import { SubTabs } from './components/ui';
+import { Loading, SubTabs } from './components/ui';
 import Welcome from './components/Welcome';
 import { handleCallback, isLoggedIn, login } from './lib/auth';
 import type { DemoData } from './lib/demo';
 import { serverLogin, type ServerConfig } from './lib/remote';
 import { EXPIRY_WARNING_DAYS } from './lib/scopes';
 import { setApiHandler } from './lib/spotify';
+import { canTransition, rememberCover, transition } from './lib/transition';
 import type { Rule, SavedPlaylist } from './lib/types';
+import { NavContext } from './nav';
 import { StoreProvider, useStore } from './store';
 
 // Chaque écran n'est chargé qu'à sa première ouverture : l'accueil arrive plus vite.
 const ArtistPage = lazy(() => import('./components/ArtistPage'));
 const AutomationsPage = lazy(() => import('./components/Automations'));
 const Builder = lazy(() => import('./components/Builder'));
+const Create = lazy(() => import('./components/Create'));
 const Dashboard = lazy(() => import('./components/Dashboard'));
 const Discover = lazy(() => import('./components/Discover'));
 const Friends = lazy(() => import('./components/Friends'));
 const History = lazy(() => import('./components/History'));
 const MyPlaylists = lazy(() => import('./components/MyPlaylists'));
-const PhraseBuilder = lazy(() => import('./components/Phrase'));
 const SearchPalette = lazy(() => import('./components/SearchPalette'));
 const SettingsPage = lazy(() => import('./components/SettingsPage'));
-const Suggestions = lazy(() => import('./components/Suggestions'));
+const SimilarPage = lazy(() => import('./components/SimilarPage'));
 const TasteMap = lazy(() => import('./components/TasteMap'));
 const Tidy = lazy(() => import('./components/Tidy'));
 
-type Tab = 'home' | 'create' | 'mine' | 'discover' | 'stats' | 'settings' | 'artist';
+type Tab = 'home' | 'create' | 'mine' | 'discover' | 'stats' | 'settings' | 'artist' | 'similar';
 
 interface Sub {
   id: string;
@@ -47,6 +49,7 @@ interface NavItem {
   /** Présent dans le menu principal. */
   icon?: IconName;
   subs?: Sub[];
+  noTabs?: boolean;
 }
 
 // L'écran est reflété dans l'URL (#/creer/sur-mesure) : rechargement et bouton Retour.
@@ -57,8 +60,10 @@ const NAV: NavItem[] = [
     slug: 'creer',
     label: 'Créer',
     icon: 'create',
+    // Une seule page : les deux premières adresses y mènent, la troisième ouvre tous les réglages.
+    noTabs: true,
     subs: [
-      { id: 'simple', slug: 'simple', label: 'En une phrase' },
+      { id: 'simple', slug: '', label: 'Créer' },
       { id: 'ideas', slug: 'idees', label: 'Idées' },
       { id: 'custom', slug: 'sur-mesure', label: 'Sur mesure' },
     ],
@@ -111,23 +116,42 @@ const NAV: NavItem[] = [
 interface Route {
   tab: Tab;
   sub?: string;
-  /** Artiste affiché, ou vue de « Ranger ». */
+  /** Artiste ou titre affiché, ou vue de « Ranger ». */
   param?: string;
+  /** Artiste d'un titre absent de la bibliothèque (« Plus comme ça »). */
+  extra?: string;
 }
+
+const safeDecode = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
 
 function parseHash(): Route {
   const [, tabSlug, second, third] = location.hash.split('/');
   if (tabSlug === 'artiste' && second) return { tab: 'artist', param: second };
+  if (tabSlug === 'comme' && second) return { tab: 'similar', param: second, extra: third && safeDecode(third) };
   // Ancienne adresse, encore dans les favoris de certains.
   if (tabSlug === 'ranger') return { tab: 'mine', sub: 'tidy', param: second };
   const nav = NAV.find((n) => n.slug === tabSlug) ?? NAV[0];
   return { tab: nav.id, sub: (nav.subs?.find((s) => s.slug === second) ?? nav.subs?.[0])?.id, param: third };
 }
 
+/** Le retour en haut attend le changement d'écran : sinon la page saute avant de s'effacer. */
+let toTop = false;
+
 function useRoute(): Route {
   const [route, setRoute] = useState(parseHash);
   useEffect(() => {
-    const onChange = () => setRoute(parseHash());
+    const onChange = () =>
+      transition(() => {
+        setRoute(parseHash());
+        if (toTop) window.scrollTo(0, 0);
+        toTop = false;
+      });
     window.addEventListener('hashchange', onChange);
     return () => window.removeEventListener('hashchange', onChange);
   }, []);
@@ -135,8 +159,9 @@ function useRoute(): Route {
 }
 
 const goTo = (path: string) => {
+  if (location.hash === `#${path}`) return window.scrollTo(0, 0);
+  toTop = true;
   location.hash = path;
-  window.scrollTo(0, 0);
 };
 const pathOf = (nav: NavItem, sub?: Sub) => `/${nav.slug}${sub?.slug ? `/${sub.slug}` : ''}`;
 
@@ -145,6 +170,7 @@ const K_DEMO = 'sillon.demo';
 export default function App({ server }: { server: ServerConfig | null }) {
   const [loggedIn, setLoggedIn] = useState(() => (server ? !!server.user : isLoggedIn()));
   const [authError, setAuthError] = useState<string | null>(() => new URLSearchParams(location.search).get('authError'));
+  const [invite] = useState(() => new URLSearchParams(location.search).get('invite'));
   // Démo demandée par le bouton, par un lien « ?demo », ou déjà en cours avant un rechargement.
   const [demoWanted, setDemoWanted] = useState(() => new URLSearchParams(location.search).has('demo') || !!sessionStorage.getItem(K_DEMO));
   const [demo, setDemo] = useState<DemoData | null>(null);
@@ -198,22 +224,13 @@ export default function App({ server }: { server: ServerConfig | null }) {
       </StoreProvider>
     );
   }
-  if (!loggedIn) return <Welcome error={authError} server={server} onDemo={() => setDemoWanted(true)} />;
+  if (!loggedIn) return <Welcome error={authError} server={server} invite={invite} onDemo={() => setDemoWanted(true)} />;
   return (
     <StoreProvider server={server} onLogout={() => setLoggedIn(false)}>
       <Shell />
     </StoreProvider>
   );
 }
-
-/** Place gardée pendant qu'un écran arrive, pour que rien ne saute. */
-const Loading = () => (
-  <div className="skeleton" role="status" aria-label="Chargement">
-    <span />
-    <span />
-    <span />
-  </div>
-);
 
 /** Un écran qui n'a pas pu se charger (hors ligne, nouvelle version publiée) ne doit pas vider toute la page. */
 class ScreenGuard extends Component<{ children: ReactNode }, { failed: boolean }> {
@@ -238,6 +255,8 @@ class ScreenGuard extends Component<{ children: ReactNode }, { failed: boolean }
 function Shell() {
   const store = useStore();
   const route = useRoute();
+  // Le fondu entre écrans remplace l'animation d'entrée : les deux ensemble feraient trembler la page.
+  useEffect(() => void document.documentElement.classList.toggle('vt', canTransition()), []);
   const [draft, setDraft] = useState<Rule | null>(null);
   const [idea, setIdea] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
@@ -308,13 +327,13 @@ function Shell() {
     if (!store.ready) return <Loading />;
     if (route.tab === 'settings') return sub?.id === 'auto' ? <AutomationsPage /> : <SettingsPage />;
     if (!store.library || !store.index) return <FirstRun />;
+    if (route.tab === 'similar') return <SimilarPage key={route.param} id={route.param!} artist={route.extra} />;
     switch (route.tab === 'artist' ? 'artist' : `${route.tab}/${sub?.id ?? ''}`) {
       case 'artist':
         return <ArtistPage id={route.param!} onOpenRule={openInBuilder} />;
       case 'create/simple':
-        return <PhraseBuilder onMore={openInBuilder} />;
       case 'create/ideas':
-        return <Suggestions key={idea} initial={idea} onCustomize={openInBuilder} />;
+        return <Create idea={idea} toIdeas={sub!.id === 'ideas'} onMore={openInBuilder} />;
       case 'create/custom':
         return <Builder initialRule={draft} editing={editing ?? undefined} onCancelEdit={closeEdit} key={editing?.spotifyId ?? draft?.seed ?? 'new'} />;
       case 'mine/list':
@@ -338,13 +357,15 @@ function Shell() {
         return <Home go={go} onOpenRule={openInBuilder} onOpenIdea={openIdea} />;
     }
   };
-  const screenKey = `${route.tab}/${sub?.id ?? route.param ?? ''}`;
+  const screenKey = route.tab === 'create' && sub?.id !== 'custom' ? 'create' : `${route.tab}/${sub?.id ?? route.param ?? ''}`;
 
   return (
+    <NavContext.Provider value={go}>
     <div
       className="app"
       // Démo : ces titres n'existent pas, leurs liens Spotify mèneraient à une page d'erreur.
       onClickCapture={(e) => {
+        rememberCover(e.target);
         if (store.demo && (e.target as Element).closest?.('a[href*="open.spotify.com"]')) {
           e.preventDefault();
           store.say('Dans la démo, la musique est inventée : il n’y a rien à ouvrir dans Spotify.');
@@ -411,8 +432,13 @@ function Shell() {
 
       <main className="content">
         {/* Pendant la modification d'une playlist de découvertes, ses réglages prennent tout l'écran. */}
-        {store.ready && nav && subs && subs.length > 1 && !editingDiscovery && (store.library || route.tab === 'settings') && (
+        {store.ready && nav && subs && subs.length > 1 && !nav.noTabs && !editingDiscovery && (store.library || route.tab === 'settings') && (
           <SubTabs tabs={subs} value={sub!.id} onChange={(id) => goTo(pathOf(nav, subs.find((s) => s.id === id)))} />
+        )}
+        {route.tab === 'create' && sub?.id === 'custom' && !editing && store.library && (
+          <button className="link back" onClick={() => go('/creer')}>
+            <Icon name="back" size={16} /> Revenir à la phrase
+          </button>
         )}
         <ScreenGuard key={screenKey}>
           <Suspense fallback={<Loading />}>
@@ -431,5 +457,6 @@ function Shell() {
         </ScreenGuard>
       )}
     </div>
+    </NavContext.Provider>
   );
 }

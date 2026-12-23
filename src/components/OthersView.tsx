@@ -11,6 +11,7 @@ import { toTrack } from '../lib/sync';
 import type { FeatureStore, Library, Track } from '../lib/types';
 import { useStore } from '../store';
 import { JobProgress, useJob } from './job';
+import { menuTrack } from './TrackMenu';
 import { AsyncButton, PlaylistPicker, PreviewButton, TrackRow } from './ui';
 
 interface Opened {
@@ -160,7 +161,7 @@ export default function OthersView() {
           ) : (
             <ul className="rows tall">
               {c.unknown.map((t) => (
-                <TrackRow key={t.id} image={t.album.image} title={t.name} subtitle={t.artists.map((a) => a.name).join(', ')} href={sp.trackUrl(t.id)}>
+                <TrackRow key={t.id} image={t.album.image} title={t.name} subtitle={t.artists.map((a) => a.name).join(', ')} href={sp.trackUrl(t.id)} menu={menuTrack(t)}>
                   <AsyncButton onClick={() => store.queueUri(t.uri)}>+ File</AsyncButton>
                   <AsyncButton title="Liker" onClick={() => store.likeTracks([t.id], [t]).then((undo) => store.say(`« ${t.name} » liké.`, undo))}>
                     ❤
@@ -190,6 +191,7 @@ export default function OthersView() {
                 title={r.title}
                 subtitle={`${r.artist}${r.because.length ? ` · proche de ${r.because.join(', ')}` : ''}`}
                 href={sp.trackUrl(r.spotify.id)}
+                menu={{ id: r.spotify.id, name: r.title, artist: r.artist }}
               >
                 <PreviewButton url={r.preview} />
                 <AsyncButton onClick={() => store.queueUri(r.spotify.uri)}>+ File</AsyncButton>

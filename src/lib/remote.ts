@@ -1,8 +1,6 @@
 // Client de l'API du serveur auto-hébergé (mode serveur). En mode local (GitHub Pages, dev),
 // /api/config n'existe pas et l'app continue de tout faire dans le navigateur.
 import type { JobKind, JobRun } from './automations';
-import type { RawPlay } from './history';
-import { chunk } from './http';
 import type { LibraryOp } from './libraryOps';
 import { decode, encode } from './serialize';
 import type { TasteCard } from './social';
@@ -15,7 +13,9 @@ export interface ServerConfig {
   baseUrl: string;
   /** Contact de l'administrateur, affiché à un compte pas encore autorisé. */
   adminContact?: string;
-  user: { id: string; name: string; image: string | null; needsReauth: boolean; authorizedAt?: string } | null;
+  /** Connexion que Spotify vient de refuser : on peut demander un accès, ou c'est déjà fait. */
+  access?: 'can' | 'asked';
+  user: { id: string; name: string; image: string | null; admin?: boolean; needsReauth: boolean; authorizedAt?: string } | null;
 }
 
 let serverConfig: ServerConfig | null = null;
@@ -143,22 +143,11 @@ export const revs = () => json<Record<string, number>>('/revs');
 
 // ---------- Historique ----------
 
-/** Envoie les écoutes par lots de 20 000 (un historique complet dépasse souvent 300 000 écoutes). */
-export async function importPlays(plays: RawPlay[], files: string[], onProgress?: (done: number, total: number) => void) {
+/** Envoie des écoutes déjà découpées en lots (voir `importBodies`). */
+export async function importPlays(bodies: string[]) {
   let added = 0;
-  let total = 0;
-  const parts = chunk(plays, 20_000);
-  for (const [i, part] of parts.entries()) {
-    const r = await json<{ added: number; total: number }>('/history/import', {
-      method: 'POST',
-      body: JSON.stringify({ plays: part, files: i === parts.length - 1 ? files : [] }),
-      headers: { 'Content-Type': 'application/json' },
-    });
-    added += r.added;
-    total = r.total;
-    onProgress?.(i + 1, parts.length);
-  }
-  return { added, total };
+  for (const body of bodies) added += (await json<{ added: number }>('/history/import', { method: 'POST', body, headers: { 'Content-Type': 'application/json' } })).added;
+  return { added };
 }
 
 export const clearServerHistory = () => json('/history', { method: 'DELETE' });
@@ -176,4 +165,34 @@ export const runJob = (kind: JobKind, target?: string) =>
   json(`/jobs/${kind}/run`, { method: 'POST', body: JSON.stringify({ target }), headers: { 'Content-Type': 'application/json' } });
 export const cancelRun = (id: number) => json(`/jobs/${id}/cancel`, { method: 'POST' });
 export const testNotification = () => json<{ sent: string[] }>('/notify/test', { method: 'POST' });
-export const serverFriends = () => json<{ cards: TasteCard[] }>('/friends');
+
+const post = <T>(path: string, body: unknown) => json<T>(path, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } });
+
+// ---------- Comptes du serveur ----------
+
+export interface ServerFriends {
+  people: { id: string; card: TasteCard }[];
+  /** Playlists communes d'autres comptes, faites aussi avec tes goûts. */
+  shared: { owner: string; name: string; playlistId: string }[];
+}
+export const serverFriends = () => json<ServerFriends>('/friends');
+
+/** Prénom de la personne qui invite, si le lien est encore bon. */
+export const inviteFrom = (code: string) => json<{ from: string }>(`/invite/${encodeURIComponent(code)}`);
+export const askAccess = (input: { name: string; email: string; invite?: string }) => post<{ ok: true }>('/access', input);
+
+export interface AccessAdmin {
+  invite: { url: string; expiresAt: number } | null;
+  requests: { id: number; email: string; name: string; createdAt: string }[];
+  accounts: number;
+}
+export const accessAdmin = () => json<AccessAdmin>('/admin/access');
+export const createInvite = () => post<AccessAdmin>('/admin/invite', {});
+export const revokeInvite = () => json<AccessAdmin>('/admin/invite', { method: 'DELETE' });
+export const closeRequest = (id: number) => json<AccessAdmin>(`/admin/requests/${id}`, { method: 'DELETE' });
+
+// ---------- Notifications de l'app ----------
+
+export const pushInfo = () => json<{ key: string; endpoints: string[] }>('/push');
+export const pushAdd = (subscription: PushSubscriptionJSON) => post('/push', subscription);
+export const pushRemove = (endpoint: string) => post('/push/remove', { endpoint });

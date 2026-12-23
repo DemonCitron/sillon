@@ -7,10 +7,21 @@ import { camelotLabel, SORT_GROUPS, SORT_LABELS, toCamelot } from '../lib/orderi
 import { trackUrl } from '../lib/spotify';
 import type { Bar } from '../lib/stats';
 import type { Range, SortMode } from '../lib/types';
+import TrackMenu, { menuTrack, type MenuTrack } from './TrackMenu';
 import { reducedMotion } from './visuals';
+import { useWindowed } from './Windowed';
 
 /** « 🌙 Chill » → « Chill ». */
 export const stripEmoji = (s: string) => s.replace(/^\p{Extended_Pictographic}\uFE0F?\s*/u, '');
+
+/** Place gardée pendant qu'un écran ou un calcul arrive, pour que rien ne saute. */
+export const Loading = ({ label = 'Chargement' }: { label?: string }) => (
+  <div className="skeleton" role="status" aria-label={label}>
+    <span />
+    <span />
+    <span />
+  </div>
+);
 
 // ---------- Options d'ordre (à placer dans un <select>) ----------
 
@@ -279,12 +290,15 @@ export function TrackList({
   onPlay?: (index: number) => void;
   showDjInfo?: boolean;
 }) {
+  const { ref, start, end, style } = useWindowed(tracks.length);
+  useLivingList(ref, tracks);
   return (
-    <ol className="tracklist">
-      {tracks.map((t, i) => {
+    <ol className="tracklist" ref={ref as React.RefObject<HTMLOListElement>} style={style}>
+      {tracks.slice(start, end).map((t, at) => {
+        const i = start + at;
         const f = t.features;
         return (
-          <li key={t.track.id}>
+          <li key={t.track.id} data-row={t.track.id} aria-posinset={i + 1} aria-setsize={tracks.length}>
             {onPlay ? (
               <button className="idx play" onClick={() => onPlay(i)} aria-label={`Lire à partir de ${t.track.name}`}>
                 <span className="n">{i + 1}</span>
@@ -317,6 +331,7 @@ export function TrackList({
               </span>
             )}
             <span className="tl-dur">{fmtDuration(t.track.durationMs)}</span>
+            <TrackMenu track={menuTrack(t.track)} />
             {onRemove && (
               <button className="ghost small icon" onClick={() => onRemove(t.track.id)} aria-label={`Retirer ${t.track.name}`} title={removeHint ?? 'Retirer'}>
                 ✕
@@ -327,6 +342,44 @@ export function TrackList({
       })}
     </ol>
   );
+}
+
+/**
+ * Quand la liste change, les titres gardés glissent jusqu'à leur nouvelle place, les nouveaux apparaissent et les autres
+ * s'effacent : on voit ce que le réglage a changé, au lieu d'une liste remplacée d'un coup.
+ */
+function useLivingList(ref: React.RefObject<HTMLElement | null>, tracks: EnrichedTrack[]) {
+  const before = useRef<{ tracks: EnrichedTrack[]; rows: Map<string, { top: number; el: HTMLElement }> }>({ tracks, rows: new Map() });
+  useLayoutEffect(() => {
+    const list = ref.current;
+    if (!list) return;
+    const rows = new Map<string, { top: number; el: HTMLElement }>();
+    for (const el of list.children as Iterable<HTMLElement>) if (el.dataset.row) rows.set(el.dataset.row, { top: el.offsetTop, el });
+    const old = before.current;
+    before.current = { tracks, rows };
+    // Un défilement change aussi les lignes présentes : seul un vrai changement de liste s'anime.
+    if (old.tracks === tracks || !old.rows.size || reducedMotion() || !list.animate) return;
+    const kept = [...rows.keys()].filter((id) => old.rows.has(id)).length;
+    for (const [id, { top, el }] of rows) {
+      const was = old.rows.get(id);
+      if (was && was.top !== top) el.animate([{ transform: `translateY(${was.top - top}px)` }, { transform: 'none' }], { duration: 420, easing: 'cubic-bezier(.2,.8,.2,1)' });
+      else if (!was) el.animate([{ opacity: 0, transform: 'translateX(16px)' }, { opacity: 1, transform: 'none' }], { duration: 320, easing: 'cubic-bezier(.2,.8,.2,1)' });
+    }
+    // Liste entièrement neuve : personne ne « part », tout arrive.
+    if (!kept) return;
+    for (const [id, { top, el }] of old.rows) {
+      if (rows.has(id)) continue;
+      const ghost = el.cloneNode(true) as HTMLElement;
+      delete ghost.dataset.row;
+      ghost.setAttribute('aria-hidden', 'true');
+      ghost.inert = true;
+      ghost.className = 'ghost-row';
+      ghost.style.top = `${top}px`;
+      list.append(ghost);
+      const gone = ghost.animate([{ opacity: 1 }, { opacity: 0, transform: 'translateX(-24px)' }], { duration: 220, easing: 'ease-in' });
+      gone.onfinish = gone.oncancel = () => ghost.remove();
+    }
+  });
 }
 
 // ---------- Sous-onglets ----------
@@ -377,7 +430,10 @@ export function TrackRow({
   children,
   selected,
   onSelect,
+  menu,
 }: {
+  /** Titre concerné : ajoute le menu d'actions, le même partout. */
+  menu?: MenuTrack;
   /** null = ligne sans vignette (playlist, artiste). */
   image?: string | null;
   title: string;
@@ -389,7 +445,7 @@ export function TrackRow({
   onSelect?: (v: boolean) => void;
 }) {
   return (
-    <li className="trackrow">
+    <li className="trackrow" data-row="">
       {onSelect && <input type="checkbox" checked={!!selected} onChange={(e) => onSelect(e.target.checked)} aria-label={`Sélectionner ${title}`} />}
       {image ? <img src={image} alt="" loading="lazy" /> : image === null ? null : <span className="noimg" />}
       <span className="tl-main">
@@ -404,6 +460,7 @@ export function TrackRow({
       </span>
       {meta && <span className="tr-meta">{meta}</span>}
       {children && <span className="tr-actions">{children}</span>}
+      {menu && <TrackMenu track={menu} />}
     </li>
   );
 }

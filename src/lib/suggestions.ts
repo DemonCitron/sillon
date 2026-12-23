@@ -55,46 +55,81 @@ function vectorize(t: EnrichedTrack, families: string[]): number[] {
   return v;
 }
 
-const dist2 = (a: number[], b: number[]) => a.reduce((s, x, i) => s + (x - b[i]) ** 2, 0);
+/** Au-delà, les groupes se cherchent sur un échantillon réparti dans toute la bibliothèque : ils sont les mêmes, bien plus vite. */
+const SAMPLE = 2000;
 
+/**
+ * Regroupe les titres qui se ressemblent. Les nombres sont rangés à plat : sur 8 000 titres, la version avec
+ * des listes de listes prenait l'essentiel du temps des suggestions.
+ */
 export function kmeans(points: number[][], k: number, seed: number, iterations = 40): number[] {
   const rand = mulberry32(seed);
+  const n = points.length;
+  const dims = points[0].length;
+  const pts = new Float64Array(n * dims);
+  points.forEach((p, i) => pts.set(p, i * dims));
+  const centroids = new Float64Array(k * dims);
+  const dist2 = (i: number, j: number, limit = Infinity) => {
+    const a = i * dims;
+    const b = j * dims;
+    let s = 0;
+    // Déjà plus loin que le groupe le plus proche : inutile de finir le compte.
+    for (let d = 0; d < dims && s < limit; d++) {
+      const gap = pts[a + d] - centroids[b + d];
+      s += gap * gap;
+    }
+    return s;
+  };
   // k-means++ pour une initialisation stable.
-  const centroids: number[][] = [[...points[Math.floor(rand() * points.length)]]];
-  while (centroids.length < k) {
-    const d = points.map((p) => Math.min(...centroids.map((c) => dist2(p, c))));
-    const total = d.reduce((s, x) => s + x, 0);
+  const place = (j: number, i: number) => centroids.set(pts.subarray(i * dims, (i + 1) * dims), j * dims);
+  place(0, Math.floor(rand() * n));
+  const sample = n > SAMPLE ? Array.from({ length: SAMPLE }, (_, i) => Math.floor((i * n) / SAMPLE)) : points.map((_, i) => i);
+  const near = new Float64Array(sample.length).fill(Infinity);
+  for (let j = 1; j < k; j++) {
+    let total = 0;
+    sample.forEach((i, at) => {
+      near[at] = Math.min(near[at], dist2(i, j - 1));
+      total += near[at];
+    });
     let r = rand() * total;
-    let idx = 0;
-    while (idx < d.length - 1 && (r -= d[idx]) > 0) idx++;
-    centroids.push([...points[idx]]);
+    let at = 0;
+    while (at < sample.length - 1 && (r -= near[at]) > 0) at++;
+    place(j, sample[at]);
   }
-  const assign = new Array(points.length).fill(0);
+  const closest = (i: number) => {
+    let best = 0;
+    let bestD = Infinity;
+    for (let j = 0; j < k; j++) {
+      const d = dist2(i, j, bestD);
+      if (d < bestD) {
+        bestD = d;
+        best = j;
+      }
+    }
+    return best;
+  };
+  const assign = new Int32Array(n);
+  const sums = new Float64Array(k * dims);
+  const sizes = new Int32Array(k);
   for (let it = 0; it < iterations; it++) {
-    let changed = false;
-    points.forEach((p, i) => {
-      let best = 0;
-      let bestD = Infinity;
-      centroids.forEach((c, j) => {
-        const d = dist2(p, c);
-        if (d < bestD) {
-          bestD = d;
-          best = j;
-        }
-      });
+    let changed = 0;
+    sums.fill(0);
+    sizes.fill(0);
+    for (const i of sample) {
+      const best = closest(i);
       if (assign[i] !== best) {
         assign[i] = best;
-        changed = true;
+        changed++;
       }
-    });
-    centroids.forEach((c, j) => {
-      const members = points.filter((_, i) => assign[i] === j);
-      if (!members.length) return;
-      for (let d = 0; d < c.length; d++) c[d] = members.reduce((s, p) => s + p[d], 0) / members.length;
-    });
-    if (!changed) break;
+      sizes[best]++;
+      for (let d = 0; d < dims; d++) sums[best * dims + d] += pts[i * dims + d];
+    }
+    for (let j = 0; j < k; j++) if (sizes[j]) for (let d = 0; d < dims; d++) centroids[j * dims + d] = sums[j * dims + d] / sizes[j];
+    // Une poignée de titres qui hésitent entre deux groupes ne change plus rien à ce qu'on montre.
+    if (changed <= sample.length / 1000) break;
   }
-  return assign;
+  if (sample.length < n) for (let i = 0; i < n; i++) assign[i] = closest(i);
+  return Array.from(assign);
 }
 
 function describeCluster(members: EnrichedTrack[]): { title: string; subtitle: string } {
@@ -149,6 +184,15 @@ function ambianceSuggestions(index: LibraryIndex, seed: number): Suggestion[] {
 
 /** Génère les suggestions de playlists à partir de la bibliothèque indexée. */
 export function buildSuggestions(index: LibraryIndex, artistName: (id: string) => string, seed = 42): Suggestion[] {
+  const steps = suggestionSteps(index, artistName, seed);
+  for (;;) {
+    const s = steps.next();
+    if (s.done) return s.value;
+  }
+}
+
+/** Le même calcul en petites étapes : l'écran peut reprendre la main entre deux. */
+export function* suggestionSteps(index: LibraryIndex, artistName: (id: string) => string, seed = 42): Generator<void, Suggestion[]> {
   const out: Suggestion[] = [];
   const push = (s: Omit<Suggestion, 'size'>) => {
     // Seul le nombre de titres compte ici : pas besoin de tirer et d'ordonner la playlist.
@@ -159,7 +203,7 @@ export function buildSuggestions(index: LibraryIndex, artistName: (id: string) =
   out.push(...ambianceSuggestions(index, seed));
 
   for (const m of MOODS) {
-    push({
+    yield push({
       id: `mood-${m.id}`,
       kind: 'mood',
       title: `${m.emoji} ${m.label}`,
@@ -170,7 +214,7 @@ export function buildSuggestions(index: LibraryIndex, artistName: (id: string) =
 
   const famCounts = [...count(index.tracks.flatMap((t) => t.families.slice(0, 1))).entries()].sort((a, b) => b[1] - a[1]);
   for (const [fam] of famCounts.slice(0, 10)) {
-    push({
+    yield push({
       id: `genre-${fam}`,
       kind: 'genre',
       title: FAMILY_BY_ID[fam]?.label ?? fam,
@@ -182,7 +226,7 @@ export function buildSuggestions(index: LibraryIndex, artistName: (id: string) =
   const decades = [...count(index.tracks.map((t) => (t.year ? Math.floor(t.year / 10) * 10 : 0)).filter(Boolean)).entries()]
     .sort((a, b) => a[0] - b[0]);
   for (const [d] of decades) {
-    push({
+    yield push({
       id: `era-${d}`,
       kind: 'era',
       title: `Années ${d < 2000 ? String(d).slice(2) : d}`,
@@ -191,21 +235,21 @@ export function buildSuggestions(index: LibraryIndex, artistName: (id: string) =
     });
   }
 
-  push({
+  yield push({
     id: 'rediscover-forgotten',
     kind: 'rediscover',
     title: '💎 Pépites oubliées',
     subtitle: 'likés il y a plus d’un an, absents de tes tops et écoutes récentes',
     rule: rule({ sources: ['liked'], addedBeforeDays: 365, excludeHeavyRotation: true, sort: 'shuffle' }, seed),
   });
-  push({
+  yield push({
     id: 'rediscover-new',
     kind: 'rediscover',
     title: '🆕 Mes nouveautés',
     subtitle: 'tout ce que tu as liké ces 60 derniers jours',
     rule: rule({ sources: ['liked'], addedWithinDays: 60, sort: 'added_desc', maxTracks: 100, maxPerArtist: 0 }, seed),
   });
-  push({
+  yield push({
     id: 'rediscover-core',
     kind: 'rediscover',
     title: '❤️ Mes incontournables',
@@ -214,14 +258,14 @@ export function buildSuggestions(index: LibraryIndex, artistName: (id: string) =
   });
 
   if (index.hasHistory) {
-    push({
+    yield push({
       id: 'rediscover-lost',
       kind: 'rediscover',
       title: '🕰️ Favoris perdus de vue',
       subtitle: 'écoutés au moins 10 fois, mais plus depuis 6 mois',
       rule: rule({ minPlays: 10, notPlayedForDays: 180, sort: 'affinity' }, seed),
     });
-    push({
+    yield push({
       id: 'rediscover-year',
       kind: 'rediscover',
       title: '🌱 Découvertes de l’année',
@@ -233,7 +277,7 @@ export function buildSuggestions(index: LibraryIndex, artistName: (id: string) =
   // Un « essentiel » pour les artistes les plus présents dans la bibliothèque.
   const topArtists = [...index.artistCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
   for (const [id] of topArtists) {
-    push({
+    yield push({
       id: `artist-${id}`,
       kind: 'artist',
       title: `Essentiel : ${artistName(id)}`,

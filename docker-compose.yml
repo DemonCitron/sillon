@@ -22,6 +22,8 @@ services:
       # LASTFM_API_KEY: ""
       # Optionnel : contact affiché à un proche dont le compte n'est pas encore autorisé (e-mail, pseudo…).
       # ADMIN_CONTACT: ""
+      # Optionnel : id Spotify de la personne qui gère le serveur (défaut : le premier compte connecté).
+      # ADMIN_SPOTIFY_ID: ""
       # Optionnel : restreindre aux ids Spotify listés (séparés par des virgules).
       # ALLOWED_SPOTIFY_IDS: ""
       # Optionnel : utilisateur propriétaire des données (défaut 1000:1000 ; Unraid : 99 / 100).

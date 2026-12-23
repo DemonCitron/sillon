@@ -112,7 +112,7 @@ describe('stats d’historique', () => {
     expect(loyalArtists(h)[0]).toMatchObject({ artist: 'Radiohead', years: 3 });
     const tm = timeMachine(h, new Date(2024, 0, 15));
     expect(tm[0].year).toBe(2023);
-    expect(topTracksWhere(h, all, (d) => d.getHours() >= 19)[0].streams).toBe(10);
+    expect(topTracksWhere(h, all, (_, hour) => hour >= 19)[0].streams).toBe(10);
   });
 
   it('humeur × moment pondérée par le temps d’écoute', () => {

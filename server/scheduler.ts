@@ -94,7 +94,7 @@ export function schedule(userId: string) {
   if (a.recordHistory) add('*/30 * * * *', 'record');
   if (a.librarySync.enabled) add(at(a.librarySync.schedule), 'sync');
   if (a.backups.enabled) add(at(a.backups.schedule), 'backup');
-  for (const k of ['radar', 'timeMachine', 'monthlyTop'] as const) {
+  for (const k of ['radar', 'timeMachine', 'monthlyTop', 'shared'] as const) {
     if (a[k].enabled) add(at(a[k].schedule), k);
   }
   if (a.recap.enabled) add(at(a.recap.schedule), 'recap');
