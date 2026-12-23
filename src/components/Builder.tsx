@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { FAMILY_BY_ID } from '../lib/genres';
-import { defaultRule, formatMinutes, STAGE_PRESETS } from '../lib/generator';
+import { defaultRule, formatMinutes, SPOTIFY_MAX_TRACKS, STAGE_PRESETS } from '../lib/generator';
 import { MOODS } from '../lib/moods';
 import type { Rule, SavedPlaylist, SortMode, Source, Stage } from '../lib/types';
 import { useStore } from '../store';
@@ -164,7 +164,16 @@ export default function Builder({ initialRule, editing, onCancelEdit }: { initia
           <div className="row wrap">
             <label className="field">
               <span>Nombre de titres</span>
-              <input type="number" min={5} max={500} disabled={staged} value={rule.maxTracks} onChange={(e) => set({ maxTracks: Math.max(1, Number(e.target.value) || 50) })} />
+              <input
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={SPOTIFY_MAX_TRACKS}
+                disabled={staged}
+                value={rule.maxTracks || ''}
+                placeholder="illimité"
+                onChange={(e) => set({ maxTracks: Math.min(SPOTIFY_MAX_TRACKS, Math.max(0, Math.floor(Number(e.target.value) || 0))) })}
+              />
             </label>
             <label className="field">
               <span>Durée max</span>
@@ -182,6 +191,12 @@ export default function Builder({ initialRule, editing, onCancelEdit }: { initia
               <input type="number" min={0} max={50} value={rule.maxPerArtist || ''} placeholder="illimité" onChange={(e) => set({ maxPerArtist: Math.max(0, Number(e.target.value) || 0) })} />
             </label>
           </div>
+          {!staged && (
+            <label className="check">
+              <input type="checkbox" checked={!rule.maxTracks} onChange={(e) => set({ maxTracks: e.target.checked ? 0 : 50 })} />
+              Nombre de titres illimité (tout ce qui correspond{rule.maxMinutes ? ', dans la durée choisie' : ''})
+            </label>
+          )}
           {!!rule.maxMinutes && !staged && (
             <label className="check">
               <input type="checkbox" checked={!!rule.exactMinutes} onChange={(e) => set({ exactMinutes: e.target.checked || undefined })} />

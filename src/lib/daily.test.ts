@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { dominantColor } from './ambient';
 import { buildDemo } from './demo';
-import { defaultRule, fitDuration, generate } from './generator';
+import { defaultRule, fitDuration, generate, livingRefresh } from './generator';
 import type { HistoryStore } from './history';
 import { importBodies, importInto, runQuery } from './historyQueries';
 import { createHub, createView } from './hub';
@@ -9,7 +9,7 @@ import { buildIndex } from './indexer';
 import { defaultPhrase, phraseChoices, phraseRule, tripMinutes } from './phrase';
 import { likeness, similarTracks } from './similar';
 import { forgottenArtists, tasteTimeline } from './timeline';
-import type { FeatureStore, Library, TagStore } from './types';
+import type { FeatureStore, Library, TagStore, SavedPlaylist } from './types';
 
 const { docs } = buildDemo();
 const lib = docs.library as Library;
@@ -130,3 +130,22 @@ it('couleur d’ambiance : la teinte vive l’emporte, une pochette grise n’en
   expect(dominantColor(px(Array(100).fill([128, 128, 128])))).toBeNull();
 });
 
+
+describe('nombre de titres illimité', () => {
+  it('prend tout ce qui correspond, et suit la bibliothèque aux actualisations', () => {
+    for (const sort of ['shuffle', 'harmonic', 'added_desc'] as const) {
+      const all = generate(index, { ...defaultRule(), maxTracks: 0, sort });
+      expect(all.tracks.length).toBe(all.matchedCount);
+      expect(all.tracks.length).toBeGreaterThan(200);
+    }
+    const rule = { ...defaultRule(), maxTracks: 0 };
+    const saved = { spotifyId: 'x', name: 'Tout', rule, trackCount: 3, createdAt: '', updatedAt: '' } as unknown as SavedPlaylist;
+    expect(livingRefresh(index, saved).uris.length).toBe(generate(index, rule).tracks.length);
+    // Les autres limites tiennent toujours.
+    const hour = generate(index, { ...rule, maxMinutes: 60 }).tracks;
+    expect(hour.reduce((s, t) => s + t.track.durationMs, 0)).toBeLessThanOrEqual(3_600_000);
+    // Plus rien ne correspond, sauf un titre épinglé : la playlist n'est pas vidée.
+    const pinned = index.tracks[0].track.id;
+    expect(() => livingRefresh(index, { ...saved, trackCount: 80, rule: { ...rule, genres: ['introuvable'], pinned: [pinned] } })).toThrow('aucun titre ne correspond');
+  });
+});

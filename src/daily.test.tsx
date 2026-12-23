@@ -72,6 +72,33 @@ describe('créer sur une page', () => {
   });
 });
 
+it('nombre de titres illimité : un mot de la phrase, ou une case dans les réglages', async () => {
+  await demo();
+  await goTo('#/creer');
+  const count = () => Number(main().querySelector('.preview-head h3')!.textContent!.match(/^\d+/)![0]);
+  const matched = () => Number(main().querySelector('.preview-head p')!.textContent!.match(/^\d+/)![0]);
+  // La phrase du test précédent est gardée : on vise le mot par sa place.
+  await act(async () => main().querySelectorAll<HTMLElement>('.slot')[1].click());
+  await click('sans limite de durée');
+  expect(main().querySelector('.phrase-text')!.textContent).toContain('Une playlist variée sans limite de durée');
+  expect(count()).toBeGreaterThan(200);
+  expect(count()).toBe(matched());
+  await click('Plus de réglages');
+  const box = () => [...main().querySelectorAll('label')].find((l) => l.textContent!.includes('Nombre de titres illimité'))!.querySelector('input')!;
+  const number = () => [...main().querySelectorAll('label')].find((l) => l.textContent!.trim() === 'Nombre de titres')!.querySelector('input')!;
+  expect(box().checked).toBe(true);
+  expect(number().value).toBe('');
+  await type(number(), '12');
+  expect(box().checked).toBe(false);
+  expect(count()).toBe(12);
+  // Vider le champ veut dire « illimité », comme pour le nombre par artiste.
+  await type(number(), '');
+  expect(count()).toBe(matched());
+  await act(async () => box().click());
+  await settle();
+  expect(count()).toBe(50);
+});
+
 describe('lecteur', () => {
   it('se déplace dans le titre, change le volume et l’appareil', async () => {
     await demo();

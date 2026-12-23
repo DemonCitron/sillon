@@ -54,6 +54,8 @@ export function phraseChoices(index: LibraryIndex): Record<SlotId, Choice[]> {
       { id: '60', label: 'd’une heure', rule: { maxMinutes: 60 } },
       { id: '120', label: 'de 2 heures', rule: { maxMinutes: 120 } },
       { id: '180', label: 'de 3 heures', rule: { maxMinutes: 180 } },
+      // Tout ce qui correspond : le plafond par artiste n'a plus de sens non plus.
+      { id: 'all', label: 'sans limite de durée', rule: { maxTracks: 0, maxPerArtist: 0 } },
     ],
     genre: [
       { id: 'any', label: 'de tout', rule: {} },

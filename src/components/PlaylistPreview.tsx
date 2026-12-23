@@ -1,5 +1,5 @@
 import { useDeferredValue, useEffect, useMemo, useState } from 'react';
-import { describeRule, generate } from '../lib/generator';
+import { describeRule, generate, SPOTIFY_MAX_TRACKS } from '../lib/generator';
 import { playlistUrl } from '../lib/spotify';
 import type { Rule, SavedPlaylist } from '../lib/types';
 import { useStore } from '../store';
@@ -101,6 +101,7 @@ export default function PlaylistPreview({
           </h3>
           <p className="muted small">
             {result.matchedCount} titres correspondent aux critères
+            {tracks.length >= SPOTIFY_MAX_TRACKS && ' · Spotify s’arrête à 10 000 par playlist'}
             {result.duplicatesRemoved > 0 && (
               <span title="Autres versions d’un morceau déjà retenu (remaster, single / album…). Désactivable dans « Mise en forme ».">
                 {` · ${result.duplicatesRemoved} doublon(s) écarté(s)`}
@@ -113,7 +114,11 @@ export default function PlaylistPreview({
         </div>
         <span className="row">
           {tracks.length > 0 && (
-            <button className="ghost" onClick={() => store.playUris(tracks.map((t) => t.track.uri))} title="Lire sur ton appareil Spotify actif, sans créer la playlist">
+            <button
+              className="ghost"
+              onClick={() => (created ? store.playContext(`spotify:playlist:${created}`) : store.playUris(tracks.map((t) => t.track.uri)))}
+              title={created ? 'Lire la playlist sur ton appareil Spotify actif' : `Lire sur ton appareil Spotify actif, sans créer la playlist${tracks.length > 200 ? ' (les 200 premiers titres)' : ''}`}
+            >
               ▶ Écouter
             </button>
           )}

@@ -187,6 +187,7 @@ export interface Rule {
   pinned?: string[];
   /** Titres jamais inclus (retirés à la main dans l'éditeur). */
   excluded?: string[];
+  /** 0 = illimité : tous les titres qui correspondent. */
   maxTracks: number;
   /** Durée totale maximale de la playlist, en minutes. */
   maxMinutes?: number;

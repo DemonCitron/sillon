@@ -19,6 +19,11 @@ export const defaultRule = (): Rule => ({
   seed: Math.floor(Math.random() * 1e9),
 });
 
+/** Une playlist Spotify ne peut pas contenir plus de titres. */
+export const SPOTIFY_MAX_TRACKS = 10_000;
+/** Nombre de titres demandé, 0 voulant dire « illimité ». */
+const limitOf = (rule: Rule) => Math.min(rule.maxTracks || SPOTIFY_MAX_TRACKS, SPOTIFY_MAX_TRACKS);
+
 const DAY = 86_400_000;
 const FEATURE_KEYS = ['energy', 'valence', 'danceability', 'acousticness', 'instrumentalness', 'tempo'] as const;
 
@@ -282,7 +287,7 @@ export function generate(index: LibraryIndex, rule: Rule, pool?: Set<string>): G
   // Sélection d'abord (aléatoire ou par affinité), mise en ordre ensuite :
   // sinon « énergie croissante » + limite 50 ne garderait que les 50 titres les plus calmes.
   // Les exclusions sont retirées après le tirage : retirer un titre de l'aperçu ne rebat pas les autres.
-  const room = Math.max(0, rule.maxTracks - pinned.length);
+  const room = Math.max(0, limitOf(rule) - pinned.length);
   const budget = rule.maxMinutes ? rule.maxMinutes * 60_000 - pinned.reduce((s, t) => s + t.track.durationMs, 0) : Infinity;
   // Pour les tris chronologiques ou par écoutes, on veut les plus récents/anciens/écoutés de tout le filtre.
   const order = SELECTING_SORTS.includes(rule.sort) ? sortTracks(matched, rule.sort, rule.seed) : priorityOrder(matched, rule.sort === 'affinity', rule.seed);
@@ -319,10 +324,10 @@ export function livingRefresh(index: LibraryIndex, saved: SavedPlaylist, seed = 
   const { tracks } = generate(index, rule, saved.pool ? new Set(saved.pool) : undefined);
   const banned = new Set(rule.excluded ?? []);
   const extra = (rule.pinned ?? []).filter((id) => !index.byId.has(id) && !banned.has(id)).map((id) => `spotify:track:${id}`);
-  const uris = [...tracks.map((t) => t.track.uri), ...extra];
+  const uris = [...tracks.map((t) => t.track.uri), ...extra].slice(0, SPOTIFY_MAX_TRACKS);
   // Il ne resterait que les épinglés (ou rien) : la recette ne trouve plus rien.
   const pinned = new Set(rule.pinned ?? []);
-  if (!uris.length || (tracks.every((t) => pinned.has(t.track.id)) && uris.length < Math.min(rule.maxTracks, saved.trackCount))) throw new EmptyResultError(saved.name);
+  if (!uris.length || (tracks.every((t) => pinned.has(t.track.id)) && uris.length < Math.min(limitOf(rule), saved.trackCount))) throw new EmptyResultError(saved.name);
   return { rule, uris };
 }
 

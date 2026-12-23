@@ -73,21 +73,36 @@ export function harmonicOrder(tracks: EnrichedTrack[]): EnrichedTrack[] {
   const withF = tracks.filter((t) => t.features);
   const without = tracks.filter((t) => !t.features);
   if (withF.length < 3) return tracks;
-  const remaining = [...withF].sort((a, b) => a.features!.energy - b.features!.energy);
-  const out = [remaining.shift()!];
-  while (remaining.length) {
-    const last = out[out.length - 1].features!;
+  const sorted = [...withF].sort((a, b) => a.features!.energy - b.features!.energy);
+  // Une playlist sans limite compare des millions de paires : tonalités et tempos sont préparés une fois, dans des tableaux plats.
+  const n = sorted.length;
+  const keys = sorted.map((t) => toCamelot(t.features!.key, t.features!.mode));
+  const codes = Uint8Array.from(keys, (c) => (c ? (c.n - 1) * 2 + (c.letter === 'A' ? 1 : 2) : 0));
+  const byCode: (Camelot | null)[] = [null, ...Array.from({ length: 24 }, (_, i): Camelot => ({ n: (i >> 1) + 1, letter: i % 2 ? 'B' : 'A' }))];
+  const clash = Float64Array.from({ length: 625 }, (_, i) => 1 - keyCompatibility(byCode[Math.floor(i / 25)], byCode[i % 25]));
+  const energy = Float64Array.from(sorted, (t) => t.features!.energy);
+  const tempo = Float64Array.from(sorted, (t) => t.features!.tempo);
+  const left = Int32Array.from({ length: n }, (_, i) => i);
+  const out = [sorted[0]];
+  let last = 0;
+  left.copyWithin(0, 1);
+  for (let count = n - 1; count > 0; count--) {
+    const row = codes[last] * 25;
     let best = 0;
     let bestCost = Infinity;
-    for (let i = 0; i < remaining.length; i++) {
-      // Légère pression vers le haut en énergie pour que le set « monte ».
-      const c = transitionCost(last, remaining[i].features!) - (remaining[i].features!.energy - last.energy) * 0.15;
+    for (let i = 0; i < count; i++) {
+      const t = left[i];
+      const up = energy[t] - energy[last];
+      // Même calcul que transitionCost, avec une légère pression vers le haut en énergie pour que le set « monte ».
+      const c = clash[row + codes[t]] + tempoDistance(tempo[last], tempo[t]) * 0.8 + Math.abs(up) * 0.6 - up * 0.15;
       if (c < bestCost) {
         bestCost = c;
         best = i;
       }
     }
-    out.push(remaining.splice(best, 1)[0]);
+    last = left[best];
+    out.push(sorted[last]);
+    left.copyWithin(best, best + 1, count);
   }
   return [...out, ...without];
 }
