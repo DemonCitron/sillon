@@ -145,15 +145,16 @@ api.put('/kv/:key', async (c) => {
 });
 
 // Like, ajout à une playlist… : seule l'opération circule, pas la bibliothèque entière (plusieurs Mo).
-const LIBRARY_OPS = new Set<LibraryOp['op']>(['like', 'unlike', 'follow', 'playlistContent', 'playlistAdd', 'playlistDelete']);
+const LIBRARY_OPS = new Set<LibraryOp['op']>(['like', 'unlike', 'follow', 'unfollow', 'playlistContent', 'playlistAdd', 'playlistDelete', 'playlistRestore']);
 api.post('/library/op', async (c) => {
   const userId = c.get('userId');
   const op = await c.req.json<LibraryOp>().catch(() => null);
   if (!op || !LIBRARY_OPS.has(op.op)) return c.json({ error: 'Opération inconnue' }, 400);
   if ('ids' in op ? !Array.isArray(op.ids) : typeof op.id !== 'string') return c.json({ error: 'Opération invalide' }, 400);
   if (op.op === 'playlistContent' && !Array.isArray(op.uris)) return c.json({ error: 'Opération invalide' }, 400);
+  if (op.op === 'playlistRestore' && (typeof op.meta?.name !== 'string' || (op.uris && !Array.isArray(op.uris)))) return c.json({ error: 'Opération invalide' }, 400);
   const before = docRevs(userId).library ?? 0;
-  if (!before) return c.json({ error: 'Bibliothèque pas encore synchronisée' }, 409);
+  if (!before) return c.json({ error: 'Bibliothèque pas encore chargée' }, 409);
   updateDoc<Library>(userId, 'library', (lib) => applyLibraryOp(lib!, op));
   opsDuringSync.get(userId)?.push(op);
   return c.json({ before, rev: docRevs(userId).library });

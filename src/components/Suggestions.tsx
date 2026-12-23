@@ -1,18 +1,26 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { describeRule, generate } from '../lib/generator';
-import { buildSuggestions, KIND_LABELS, type Suggestion, type SuggestionKind } from '../lib/suggestions';
+import { suggestionsFor } from '../lib/home';
+import { KIND_LABELS, type Suggestion, type SuggestionKind } from '../lib/suggestions';
 import type { Rule } from '../lib/types';
 import { useStore } from '../store';
 import PlaylistPreview from './PlaylistPreview';
+import { stripEmoji } from './ui';
 
 const KIND_ORDER: SuggestionKind[] = ['ambiance', 'mood', 'rediscover', 'genre', 'era', 'artist'];
 
-export default function Suggestions({ onCustomize }: { onCustomize: (r: Rule) => void }) {
+/** `initial` : idée à ouvrir d'emblée (choisie sur l'accueil). */
+export default function Suggestions({ initial, onCustomize }: { initial?: string | null; onCustomize: (r: Rule) => void }) {
   const store = useStore();
   const index = store.index!;
   const [seed, setSeed] = useState(42);
-  const suggestions = useMemo(() => buildSuggestions(index, store.artistName, seed), [index, store.artistName, seed]);
-  const [openId, setOpenId] = useState<string | null>(null);
+  const suggestions = useMemo(() => suggestionsFor(index, store.artistName, seed), [index, store.artistName, seed]);
+  const [openId, setOpenId] = useState<string | null>(initial ?? null);
+  const preview = useRef<HTMLDivElement>(null);
+  // Arrivée depuis l'accueil : on amène l'aperçu sous les yeux.
+  useEffect(() => {
+    if (initial) preview.current?.scrollIntoView?.({ block: 'start' });
+  }, [initial]);
   const [rerolls, setRerolls] = useState<Record<string, number>>({});
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [batch, setBatch] = useState<{ done: number; total: number; errors: string[] } | null>(null);
@@ -23,13 +31,14 @@ export default function Suggestions({ onCustomize }: { onCustomize: (r: Rule) =>
   const createPicked = async () => {
     const list = suggestions.filter((s) => picked.has(s.id));
     const errors: string[] = [];
+    const ids: string[] = [];
     setBatch({ done: 0, total: list.length, errors });
     for (const [i, s] of list.entries()) {
       try {
         const rule = withSeed(s);
         const { tracks } = generate(index, rule, s.trackIds ? new Set(s.trackIds) : undefined);
-        const title = s.title.replace(/^\p{Extended_Pictographic}️?\s*/u, '');
-        await store.createPlaylist({
+        const title = stripEmoji(s.title);
+        const { spotifyId } = await store.createPlaylist({
           name: title,
           description: `${s.subtitle} — ${describeRule(rule, store.artistName).description}`.slice(0, 300),
           isPublic: store.settings.publicByDefault,
@@ -37,19 +46,21 @@ export default function Suggestions({ onCustomize }: { onCustomize: (r: Rule) =>
           rule,
           pool: s.trackIds,
         });
+        ids.push(spotifyId);
       } catch (e) {
         errors.push(`${s.title} : ${e instanceof Error ? e.message : e}`);
       }
       setBatch({ done: i + 1, total: list.length, errors });
     }
     setPicked(new Set());
+    if (ids.length) store.say(`${ids.length} playlist${ids.length > 1 ? 's' : ''} créée${ids.length > 1 ? 's' : ''} sur Spotify.`, store.undoCreation(...ids));
   };
 
   if (!suggestions.length) {
     return (
       <div className="empty">
-        <h2>Pas encore assez de matière</h2>
-        <p className="muted">Lance l’enrichissement (genres & moods) depuis la barre du haut : les suggestions en dépendent.</p>
+        <h2>Encore un peu de patience</h2>
+        <p className="muted">Les idées de playlists arrivent au fil de l’analyse. Il faut au moins quinze titres par idée.</p>
       </div>
     );
   }
@@ -58,7 +69,7 @@ export default function Suggestions({ onCustomize }: { onCustomize: (r: Rule) =>
     <div className="suggestions">
       <div className="toolbar">
         <p className="muted">
-          {suggestions.length} playlists possibles à partir de ta bibliothèque. Clique pour prévisualiser, coche pour créer en lot.
+          {suggestions.length} playlists possibles avec ta musique. Ouvres-en une pour l’écouter, ou coches-en plusieurs pour les créer d’un coup.
         </p>
         <span className="spacer" />
         <button className="ghost" onClick={() => setSeed((s) => s + 1)} title="Relance la détection d’ambiances">
@@ -86,7 +97,7 @@ export default function Suggestions({ onCustomize }: { onCustomize: (r: Rule) =>
           <section key={kind} className="sugg-group">
             <h3>
               {KIND_LABELS[kind]}
-              {kind === 'ambiance' && <span className="muted small"> — groupes de titres qui sonnent pareil, trouvés par clustering</span>}
+              {kind === 'ambiance' && <span className="muted small"> — des titres qui sonnent pareil</span>}
             </h3>
             <div className="cards">
               {list.map((s) => (
@@ -112,20 +123,20 @@ export default function Suggestions({ onCustomize }: { onCustomize: (r: Rule) =>
               ))}
             </div>
             {open && open.kind === kind && (
-              <div className="sugg-preview">
+              <div className="sugg-preview" ref={preview}>
                 <div className="toolbar">
                   <h3>{open.title}</h3>
                   <span className="spacer" />
                   {!open.trackIds && (
                     <button className="ghost" onClick={() => onCustomize(withSeed(open))}>
-                      Personnaliser dans le Créateur →
+                      Régler plus finement
                     </button>
                   )}
                 </div>
                 <PlaylistPreview
                   rule={withSeed(open)}
                   pool={open.trackIds}
-                  defaultName={open.title.replace(/^\p{Extended_Pictographic}️?\s*/u, '')}
+                  defaultName={stripEmoji(open.title)}
                   onReroll={() => setRerolls({ ...rerolls, [open.id]: (rerolls[open.id] ?? 0) + 1 })}
                 />
               </div>

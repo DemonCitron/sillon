@@ -3,7 +3,8 @@
 // - ReccoBeats : audio-features au format Spotify, par ID Spotify, sans clé.
 // - Last.fm (clé gratuite, rapide) puis MusicBrainz (sans clé, 1 req/s) : tags d'artistes.
 import { chunk, fetchWithRetry, isAbort, serverHeaders, throttledEach } from './http';
-import type { Artist, ArtistTags, AudioFeatures, FeatureStore, TagStore } from './types';
+import { artistsByImportance } from './artists';
+import type { Artist, ArtistTags, AudioFeatures, FeatureStore, Library, TagStore } from './types';
 
 export interface EnrichProgress {
   label: string;
@@ -50,7 +51,7 @@ export async function fetchAudioFeatures(
         };
       }
       done += ids.length;
-      onBatch(patch, { label: 'Audio-features (ReccoBeats)', done, total: missing.length });
+      onBatch(patch, { label: 'Analyse du son de tes titres', done, total: missing.length });
     },
     { concurrency: 2, minIntervalMs: 250, signal },
   );
@@ -112,6 +113,23 @@ async function musicbrainzTags(name: string, signal?: AbortSignal): Promise<stri
     .map((t) => t.name.toLowerCase());
 }
 
+// Les artistes pour lesquels on n'a trouvé qu'un résultat vide via MusicBrainz sont retentés
+// si une clé Last.fm a été ajoutée depuis.
+function lacksTags(a: Artist, store: TagStore, lastfmKey?: string): boolean {
+  const known = store[a.id];
+  if (!known) return true;
+  return !!lastfmKey && known.source !== 'lastfm' && known.source !== 'spotify' && known.tags.length === 0;
+}
+
+/** Ce qu'il reste à analyser : titres jamais demandés, artistes sans genre recherché. */
+export function pendingAnalysis(lib: Library, features: FeatureStore, tags: TagStore, lastfmKey?: string): { tracks: number; artists: number } {
+  let tracks = 0;
+  let artists = 0;
+  for (const id in lib.tracks) if (!(id in features)) tracks++;
+  for (const id of artistsByImportance(lib)) if (lib.artists[id] && lacksTags(lib.artists[id], tags, lastfmKey)) artists++;
+  return { tracks, artists };
+}
+
 /**
  * Récupère les tags des artistes, dans l'ordre fourni (mettre les plus présents en premier :
  * l'enrichissement est interruptible et reprend là où il s'était arrêté).
@@ -124,17 +142,11 @@ export async function fetchArtistTags(
   signal?: AbortSignal,
 ): Promise<void> {
   const now = () => new Date().toISOString();
-  // Les artistes pour lesquels on n'a trouvé qu'un résultat vide via MusicBrainz sont retentés
-  // si une clé Last.fm a été ajoutée depuis.
-  const todo = artists.filter((a) => {
-    const known = store[a.id];
-    if (!known) return true;
-    return !!opts.lastfmKey && known.source !== 'lastfm' && known.source !== 'spotify' && known.tags.length === 0;
-  });
+  const todo = artists.filter((a) => lacksTags(a, store, opts.lastfmKey));
   let done = 0;
   const report = (a: Artist, tags: ArtistTags) =>
     onItem(a.id, tags, {
-      label: opts.lastfmKey ? 'Genres (Last.fm)' : 'Genres (MusicBrainz, ~1 artiste/s)',
+      label: 'Recherche des genres de tes artistes',
       done: ++done,
       total: todo.length,
     });
@@ -154,7 +166,8 @@ export async function fetchArtistTags(
         let source: ArtistTags['source'] = 'none';
         if (useLastfm) {
           tags = await lastfmTags(a.name, opts.lastfmKey!, signal);
-          if (tags?.length) source = 'lastfm';
+          // Même sans résultat : la réponse de Last.fm est définitive, inutile de la redemander à chaque ouverture.
+          source = 'lastfm';
         } else {
           tags = await musicbrainzTags(a.name, signal);
           if (tags?.length) source = 'musicbrainz';

@@ -5,10 +5,11 @@ import { trackUrl } from '../lib/spotify';
 import type { Mood, Rule } from '../lib/types';
 import { useStore } from '../store';
 import { AsyncButton, BarChart, Columns } from './ui';
+import { CountUp } from './visuals';
 
 const pct = (v: number) => `${Math.round(v * 100)}%`;
 
-export default function Dashboard({ onOpenRule }: { onOpenRule: (r: Rule) => void }) {
+export default function Dashboard({ onOpenRule, onOpenArtist }: { onOpenRule: (r: Rule) => void; onOpenArtist: (id: string) => void }) {
   const { library, index, unlikeTracks, say } = useStore();
   const stats = useMemo(() => computeStats(library!, index!), [library, index]);
   const open = (patch: Partial<Rule>) => onOpenRule({ ...defaultRule(), ...patch });
@@ -20,8 +21,10 @@ export default function Dashboard({ onOpenRule }: { onOpenRule: (r: Rule) => voi
     <div className="dashboard">
       <section className="kpis">
         <div className="kpi hero">
-          <span className="kpi-value">{stats.totalTracks.toLocaleString('fr-FR')}</span>
-          <span className="kpi-label">titres analysés</span>
+          <span className="kpi-value">
+            <CountUp value={stats.totalTracks} />
+          </span>
+          <span className="kpi-label">titres dans ta bibliothèque</span>
         </div>
         <div className="kpi">
           <span className="kpi-value">{stats.likedTracks.toLocaleString('fr-FR')}</span>
@@ -46,18 +49,15 @@ export default function Dashboard({ onOpenRule }: { onOpenRule: (r: Rule) => voi
       </section>
 
       {(cov.features < 0.5 || cov.tags < 0.5) && (
-        <p className="warn">
-          Données partielles : {pct(cov.features)} des titres ont des audio-features et {pct(cov.tags)} des genres.
-          Clique sur « Enrichir genres &amp; moods » en haut pour compléter (reprise automatique si tu interromps).
-        </p>
+        <p className="info">Sillon analyse encore ta musique : ces graphiques se complètent tout seuls (genres connus pour {pct(cov.tags)} des titres).</p>
       )}
 
       <div className="grid">
         <Card title="Familles de genres" hint="Clique pour créer une playlist">
-          <BarChart bars={stats.families} onSelect={(b) => open({ families: [b.key], sort: 'affinity' })} emptyText="Lance l’enrichissement pour découvrir tes genres." />
+          <BarChart bars={stats.families} onSelect={(b) => open({ families: [b.key], sort: 'affinity' })} emptyText="Tes genres apparaîtront pendant l’analyse." />
         </Card>
-        <Card title="Moods" hint={hasFeatures ? 'Mood dominant de chaque titre' : 'Estimés via les tags'}>
-          <BarChart bars={stats.moods} onSelect={(b) => open({ moods: [b.key as Mood] })} emptyText="Lance l’enrichissement pour détecter les moods." />
+        <Card title="Ambiances" hint={hasFeatures ? 'L’ambiance principale de chaque titre' : 'Estimées d’après les artistes'}>
+          <BarChart bars={stats.moods} onSelect={(b) => open({ moods: [b.key as Mood] })} emptyText="Tes ambiances apparaîtront pendant l’analyse." />
         </Card>
         <Card title="Décennies de sortie">
           <BarChart bars={stats.decades} onSelect={(b) => open({ yearMin: Number(b.key), yearMax: Number(b.key) + 9 })} />
@@ -65,11 +65,11 @@ export default function Dashboard({ onOpenRule }: { onOpenRule: (r: Rule) => voi
         <Card title="Genres précis" hint="Top 20">
           <BarChart bars={stats.genres} onSelect={(b) => open({ genres: [b.key] })} emptyText="Aucun genre connu pour l’instant." />
         </Card>
-        <Card title="Artistes les plus présents" hint="Nombre de titres">
-          <BarChart bars={stats.topArtists} onSelect={(b) => open({ artistsInclude: [b.key], sort: 'affinity', maxPerArtist: 0, maxTracks: 100 })} />
+        <Card title="Artistes les plus présents" hint="Touche un artiste pour voir sa fiche">
+          <BarChart bars={stats.topArtists} onSelect={(b) => onOpenArtist(b.key)} />
         </Card>
         <Card title="Profil sonore" hint="Moyenne de ta bibliothèque">
-          <BarChart bars={stats.profile} format={pct} max={1} emptyText="Disponible après l’enrichissement audio." />
+          <BarChart bars={stats.profile} format={pct} max={1} emptyText="Il apparaîtra pendant l’analyse." />
         </Card>
         <Card title="Titres likés par année">
           <Columns bars={stats.likedPerYear} unit="titres" />
@@ -93,7 +93,7 @@ export default function Dashboard({ onOpenRule }: { onOpenRule: (r: Rule) => voi
                       <a href={trackUrl(t.track.id)} target="_blank" rel="noreferrer" className="tag subtle">
                         {t.track.album.name} ({t.year ?? '?'}){t.listen ? ` · ${t.listen.plays}×` : ''}
                       </a>
-                      <AsyncButton onClick={() => unlikeTracks([t.track.id]).then(() => say(`« ${t.track.name} » (${t.track.album.name}) retiré de tes likés.`))} title="Retirer cette version de tes titres likés">
+                      <AsyncButton onClick={() => unlikeTracks([t.track.id]).then((undo) => say(`« ${t.track.name} » (${t.track.album.name}) retiré de tes likés.`, undo))} title="Retirer cette version de tes titres likés">
                         Retirer le like
                       </AsyncButton>
                     </span>

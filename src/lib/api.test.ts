@@ -194,7 +194,7 @@ describe('lecture pour l’éditeur et erreurs', () => {
     });
     await expect(sp.play({ uris: ['spotify:track:a'] })).rejects.toThrow('nécessite Spotify Premium');
     await expect(sp.getPlayback()).rejects.toThrow('Aucun appareil Spotify actif');
-    await expect(sp.getSavedTracks()).rejects.toThrow('User Management');
+    await expect(sp.getSavedTracks()).rejects.toThrow('invité sur l’app');
   });
 
   it('abandonne après plusieurs 5xx', async () => {

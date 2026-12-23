@@ -148,8 +148,8 @@ export default function OthersView() {
             <AsyncButton
               disabled={!target || !c.unknown.length}
               onClick={async () => {
-                const n = await store.addToPlaylist(target, c.unknown.map((t) => t.id), c.unknown);
-                store.say(`${n} titre(s) ajouté(s) à « ${store.playlistName(target)} ».`);
+                const { added, undo } = await store.addToPlaylist(target, c.unknown.map((t) => t.id), c.unknown);
+                store.say(`${added} titre(s) ajouté(s) à « ${store.playlistName(target)} ».`, undo);
               }}
             >
               Ajouter les {c.unknown.length} que je ne connais pas
@@ -162,7 +162,7 @@ export default function OthersView() {
               {c.unknown.map((t) => (
                 <TrackRow key={t.id} image={t.album.image} title={t.name} subtitle={t.artists.map((a) => a.name).join(', ')} href={sp.trackUrl(t.id)}>
                   <AsyncButton onClick={() => store.queueUri(t.uri)}>+ File</AsyncButton>
-                  <AsyncButton title="Liker" onClick={() => store.likeTracks([t.id], [t]).then(() => store.say(`« ${t.name} » liké.`))}>
+                  <AsyncButton title="Liker" onClick={() => store.likeTracks([t.id], [t]).then((undo) => store.say(`« ${t.name} » liké.`, undo))}>
                     ❤
                   </AsyncButton>
                 </TrackRow>
@@ -193,7 +193,7 @@ export default function OthersView() {
               >
                 <PreviewButton url={r.preview} />
                 <AsyncButton onClick={() => store.queueUri(r.spotify.uri)}>+ File</AsyncButton>
-                <AsyncButton title="Liker" onClick={() => store.likeTracks([r.spotify.id]).then(() => store.say(`« ${r.title} » liké.`))}>
+                <AsyncButton title="Liker" onClick={() => store.likeTracks([r.spotify.id]).then((undo) => store.say(`« ${r.title} » liké.`, undo))}>
                   ❤
                 </AsyncButton>
               </TrackRow>

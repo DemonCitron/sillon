@@ -122,8 +122,8 @@ export type RunnableJob = Exclude<JobKind, 'import' | 'discoveries'>;
 
 export const JOB_LABELS: Record<JobKind, string> = {
   record: 'Relève des écoutes',
-  sync: 'Synchro de la bibliothèque',
-  enrich: 'Enrichissement genres & moods',
+  sync: 'Lecture de la bibliothèque',
+  enrich: 'Analyse des genres et ambiances',
   living: 'Actualisation d’une playlist',
   discoveryCheck: 'Découvertes : remplacement des titres gardés',
   discoveries: 'Découvertes de la semaine (ancienne version)',

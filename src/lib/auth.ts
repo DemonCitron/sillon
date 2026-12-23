@@ -37,12 +37,18 @@ export function onSessionExpired(cb: () => void): () => void {
   return () => expiredListeners.delete(cb);
 }
 
+/** App Spotify fournie avec cette version du site (publique : le Client ID n'est pas un secret avec PKCE). */
+export const builtInClientId: string = import.meta.env.VITE_SPOTIFY_CLIENT_ID || '';
+
+/** L'app choisie par l'utilisateur passe avant celle du site : ses jetons ne marchent qu'avec elle. */
 export function getClientId(): string {
-  return import.meta.env.VITE_SPOTIFY_CLIENT_ID || localStorage.getItem(K_CLIENT) || '';
+  return localStorage.getItem(K_CLIENT) || builtInClientId;
 }
 
+/** Vide : retour à l'app fournie avec le site. */
 export function setClientId(id: string) {
-  localStorage.setItem(K_CLIENT, id.trim());
+  if (id.trim() && id.trim() !== builtInClientId) localStorage.setItem(K_CLIENT, id.trim());
+  else localStorage.removeItem(K_CLIENT);
 }
 
 export function getRedirectUri(): string {

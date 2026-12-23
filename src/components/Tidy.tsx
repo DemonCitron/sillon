@@ -18,13 +18,16 @@ import {
 } from '../lib/tools';
 import type { Library, SortMode } from '../lib/types';
 import { useStore } from '../store';
+import SwipeCard from './SwipeCard';
 import { AsyncButton, PlaylistPicker, SortOptions, SubTabs, TrackRow, useSelection } from './ui';
 
-type View = 'notliked' | 'orphans' | 'health' | 'follow' | 'backups';
+type View = 'a-ranger' | 'pas-likes' | 'sante' | 'artistes' | 'sauvegardes';
+const VIEWS: View[] = ['a-ranger', 'pas-likes', 'sante', 'artistes', 'sauvegardes'];
 
-export default function Tidy() {
+/** `param` : la vue demandée dans l'adresse (#/playlists/ranger/sauvegardes). */
+export default function Tidy({ param, onView }: { param?: string; onView: (v: string) => void }) {
   const { library, index } = useStore();
-  const [view, setView] = useState<View>('notliked');
+  const view = VIEWS.find((v) => v === param) ?? 'a-ranger';
   const notLiked = useMemo(() => (index ? inPlaylistsNotLiked(index) : []), [index]);
   const orphans = useMemo(() => (index ? likedOrphans(index) : []), [index]);
   const follows = useMemo(() => (library && index ? followSuggestions(library, index) : []), [library, index]);
@@ -32,8 +35,8 @@ export default function Tidy() {
   if (!library?.playlistItems) {
     return (
       <div className="empty">
-        <h2>Une resynchronisation est nécessaire</h2>
-        <p className="muted">Les outils de rangement ont besoin de l’ordre exact de tes playlists, récupéré à la synchro.</p>
+        <h2>Ta bibliothèque doit être relue</h2>
+        <p className="muted">Les outils de rangement ont besoin de l’ordre exact de tes playlists. Une actualisation suffit.</p>
       </div>
     );
   }
@@ -42,20 +45,21 @@ export default function Tidy() {
     <div className="tidy">
       <SubTabs
         tabs={[
-          { id: 'notliked', label: 'Dans mes playlists, pas likés', badge: notLiked.length },
-          { id: 'orphans', label: 'Likés sans playlist', badge: orphans.length },
-          { id: 'health', label: 'Santé des playlists' },
-          { id: 'follow', label: 'Artistes à suivre', badge: follows.length },
-          { id: 'backups', label: 'Sauvegardes' },
+          { id: 'a-ranger', label: 'À ranger', badge: orphans.length },
+          { id: 'pas-likes', label: 'Sans like', badge: notLiked.length },
+          { id: 'sante', label: 'Doublons et tri' },
+          { id: 'artistes', label: 'Artistes à suivre', badge: follows.length },
+          { id: 'sauvegardes', label: 'Sauvegardes' },
         ]}
         value={view}
-        onChange={setView}
+        onChange={onView}
+        minor
       />
-      {view === 'notliked' && <NotLiked tracks={notLiked} />}
-      {view === 'orphans' && <Orphans tracks={orphans} />}
-      {view === 'health' && <Health />}
-      {view === 'follow' && <Follow rows={follows} />}
-      {view === 'backups' && <Backups />}
+      {view === 'pas-likes' && <NotLiked tracks={notLiked} />}
+      {view === 'a-ranger' && <Orphans tracks={orphans} />}
+      {view === 'sante' && <Health />}
+      {view === 'artistes' && <Follow rows={follows} />}
+      {view === 'sauvegardes' && <Backups />}
     </div>
   );
 }
@@ -88,8 +92,8 @@ function NotLiked({ tracks }: { tracks: EnrichedTrack[] }) {
           className="primary small"
           disabled={!target.length}
           onClick={async () => {
-            await store.likeTracks(target.map((t) => t.track.id));
-            store.say(`${target.length} titre(s) ajouté(s) à tes Titres likés.`);
+            const undo = await store.likeTracks(target.map((t) => t.track.id));
+            store.say(`${target.length} titre(s) ajouté(s) à tes Titres likés.`, undo);
             sel.clear();
           }}
         >
@@ -107,7 +111,7 @@ function NotLiked({ tracks }: { tracks: EnrichedTrack[] }) {
             selected={sel.has(t.track.id)}
             onSelect={(v) => sel.set(t.track.id, v)}
           >
-            <AsyncButton onClick={() => store.likeTracks([t.track.id])}>❤</AsyncButton>
+            <AsyncButton title="Liker" onClick={() => store.likeTracks([t.track.id]).then((undo) => store.say(`« ${t.track.name} » liké.`, undo))}>❤</AsyncButton>
           </TrackRow>
         ))}
       </ul>
@@ -158,9 +162,9 @@ function Orphans({ tracks }: { tracks: EnrichedTrack[] }) {
   }, [current, profiles]);
 
   const file = async (playlistId: string) => {
-    const added = await store.addToPlaylist(playlistId, [current.track.id]);
+    const { added, undo } = await store.addToPlaylist(playlistId, [current.track.id]);
     const where = lib.playlists.find((p) => p.id === playlistId)?.name;
-    store.say(added ? `« ${current.track.name} » rangé dans « ${where} ».` : `« ${where} » contient déjà ce morceau (ou une autre version).`);
+    store.say(added ? `« ${current.track.name} » rangé dans « ${where} ».` : `« ${where} » contient déjà ce morceau (ou une autre version).`, undo);
   };
   const skip = () => setSkipped(new Set(skipped).add(current.track.id));
 
@@ -168,6 +172,8 @@ function Orphans({ tracks }: { tracks: EnrichedTrack[] }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!current || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      // Raccourci du navigateur (Ctrl+S…) ou lecteur plein écran ouvert par-dessus : ce n'est pas pour nous.
+      if (e.ctrlKey || e.metaKey || e.altKey || document.body.classList.contains('no-scroll')) return;
       const n = Number(e.key);
       if (n >= 1 && n <= suggestions.length) void file(suggestions[n - 1].id).catch(store.report);
       else if (e.key === 's' || e.key === 'ArrowRight') skip();
@@ -188,9 +194,19 @@ function Orphans({ tracks }: { tracks: EnrichedTrack[] }) {
   return (
     <section className="panel sorter">
       <p className="muted small">
-        {queue.length} titre(s) liké(s) dans aucune playlist. Range-les un par un : touches <kbd>1</kbd>–<kbd>{Math.max(1, suggestions.length)}</kbd> pour
-        les suggestions, <kbd>S</kbd> pour passer.
+        {queue.length.toLocaleString('fr-FR')} titre{queue.length > 1 ? 's' : ''} liké{queue.length > 1 ? 's' : ''} dans aucune playlist.{' '}
+        <span className="touch-only">Glisse la carte : à droite pour ranger, à gauche pour passer.</span>
+        <span className="mouse-only">
+          Touches <kbd>1</kbd> à <kbd>{Math.max(1, suggestions.length)}</kbd> pour ranger, <kbd>S</kbd> pour passer.
+        </span>
       </p>
+      <SwipeCard
+        key={current.track.id}
+        left="Passer"
+        onLeft={skip}
+        right={suggestions[0]?.name}
+        onRight={suggestions[0] ? () => file(suggestions[0].id).catch(store.report) : undefined}
+      >
       <div className="sorter-card">
         {current.track.album.image ? <img src={current.track.album.image} alt="" /> : <span className="noimg big" />}
         <div className="sorter-info">
@@ -220,6 +236,7 @@ function Orphans({ tracks }: { tracks: EnrichedTrack[] }) {
           </span>
         </div>
       </div>
+      </SwipeCard>
       <div className="sorter-targets">
         {suggestions.map((s, i) => (
           <AsyncButton key={s.id} className="ghost target" onClick={() => file(s.id)}>
@@ -301,8 +318,8 @@ function Health() {
                 <AsyncButton
                   onClick={async () => {
                     const name = `${nameOf(o.b)} + ${nameOf(o.a)}`;
-                    await store.createSimplePlaylist(name, 'Fusion de deux playlists — Sillon', mergePlaylists(lib, [o.b, o.a]).map((id) => `spotify:track:${id}`));
-                    store.say(`« ${name} » créée. Les originales ne sont pas modifiées.`);
+                    const { undo } = await store.createSimplePlaylist(name, 'Fusion de deux playlists — Sillon', mergePlaylists(lib, [o.b, o.a]).map((id) => `spotify:track:${id}`));
+                    store.say(`« ${name} » créée. Les originales ne sont pas modifiées.`, undo);
                   }}
                 >
                   Fusionner
@@ -332,8 +349,8 @@ function Health() {
           onClick={async () => {
             const ids = mergePlaylists(lib, mergeSel);
             const name = mergeSel.map(nameOf).join(' + ').slice(0, 90);
-            const { count } = await store.createSimplePlaylist(name, 'Fusion sans doublons — Sillon', ids.map((id) => `spotify:track:${id}`));
-            store.say(`« ${name} » créée (${count} titres, sans doublons).`);
+            const { count, undo } = await store.createSimplePlaylist(name, 'Fusion sans doublons — Sillon', ids.map((id) => `spotify:track:${id}`));
+            store.say(`« ${name} » créée (${count} titres, sans doublons).`, undo);
             setMergeSel([]);
           }}
         >
@@ -350,7 +367,7 @@ function Health() {
           <select value={splitBy_} onChange={(e) => setSplitBy(e.target.value as typeof splitBy_)}>
             <option value="family">par genre</option>
             <option value="decade">par décennie</option>
-            <option value="mood">par mood</option>
+            <option value="mood">par ambiance</option>
           </select>
         </div>
         {groups.length > 0 && (
@@ -359,10 +376,12 @@ function Health() {
             <AsyncButton
               className="primary small"
               onClick={async () => {
+                const ids: string[] = [];
                 for (const g of groups) {
-                  await store.createSimplePlaylist(`${nameOf(splitId)} · ${g.key}`, 'Découpée par Sillon', g.tracks.map((t) => t.track.uri));
+                  const { id } = await store.createSimplePlaylist(`${nameOf(splitId)} · ${g.key}`, 'Découpée par Sillon', g.tracks.map((t) => t.track.uri));
+                  ids.push(id);
                 }
-                store.say(`${groups.length} playlists créées. L’originale n’est pas modifiée.`);
+                store.say(`${groups.length} playlists créées. L’originale n’est pas modifiée.`, store.undoCreation(...ids));
               }}
             >
               Créer {groups.length} playlists
@@ -413,7 +432,7 @@ function Follow({ rows }: { rows: { id: string; name: string; count: number }[] 
     <section className="panel">
       <header>
         <h3>{rows.length} artistes très présents chez toi que tu ne suis pas</h3>
-        <AsyncButton className="primary small" onClick={() => store.followArtists(rows.map((r) => r.id)).then(() => store.say(`Tu suis maintenant ${rows.length} artistes.`))}>
+        <AsyncButton className="primary small" onClick={() => store.followArtists(rows.map((r) => r.id)).then((undo) => store.say(`Tu suis maintenant ${rows.length} artistes.`, undo))}>
           Tout suivre
         </AsyncButton>
       </header>
@@ -421,7 +440,7 @@ function Follow({ rows }: { rows: { id: string; name: string; count: number }[] 
       <ul className="rows">
         {rows.map((r) => (
           <TrackRow key={r.id} image={null} title={r.name} subtitle={`${r.count} titres dans ta bibliothèque`} href={artistUrl(r.id)}>
-            <AsyncButton onClick={() => store.followArtists([r.id])}>Suivre</AsyncButton>
+            <AsyncButton onClick={() => store.followArtists([r.id]).then((undo) => store.say(`Tu suis maintenant ${r.name}.`, undo))}>Suivre</AsyncButton>
           </TrackRow>
         ))}
       </ul>
@@ -481,7 +500,7 @@ function Backups() {
           </div>
           <h4 className="diff-title">Changements depuis cette sauvegarde</h4>
           {diffs.length === 0 ? (
-            <p className="muted small">Aucun changement : tes playlists sont identiques à cette sauvegarde (d’après la dernière synchro).</p>
+            <p className="muted small">Aucun changement : tes playlists sont identiques à cette sauvegarde (d’après la dernière lecture de ta bibliothèque).</p>
           ) : (
             <ul className="diffs">
               {diffs.map((d) => (
@@ -489,7 +508,7 @@ function Backups() {
                   <div className="diff-head">
                     <strong>{d.name}</strong>
                     <span className="muted small">
-                      {d.unsynced ? 'playlist vivante (contenu actuel non comparé)' : d.deleted ? `supprimée (${d.removed.length} titres)` : `+${d.added.length} / −${d.removed.length}`}
+                      {d.unsynced ? 'créée par Sillon (contenu actuel non comparé)' : d.deleted ? `supprimée (${d.removed.length} titres)` : `+${d.added.length} / −${d.removed.length}`}
                     </span>
                     <span className="spacer" />
                     <AsyncButton onClick={() => store.restoreFromBackup(selected, d.id)}>{d.deleted ? 'Recréer' : 'Restaurer cette version'}</AsyncButton>

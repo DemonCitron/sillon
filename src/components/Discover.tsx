@@ -9,14 +9,24 @@ import type { DiscoveryDepth, DiscoverySource, SavedPlaylist } from '../lib/type
 import { useStore } from '../store';
 import { JobProgress, useJob } from './job';
 import OthersView from './OthersView';
-import { AsyncButton, ChipSelect, PlaylistPicker, PreviewButton, SubTabs, TrackRow, useSelection } from './ui';
+import { AsyncButton, ChipSelect, PlaylistPicker, PreviewButton, TrackRow, useSelection } from './ui';
 
-type View = 'reco' | 'others' | 'radar' | 'dig';
+export type DiscoverView = 'reco' | 'others' | 'radar' | 'dig';
 
-export default function Discover({ editingId, onCloseEdit }: { editingId: string | null; onCloseEdit: () => void }) {
+export default function Discover({ view, editingId, onCloseEdit }: { view: DiscoverView; editingId: string | null; onCloseEdit: () => void }) {
   const store = useStore();
-  const [view, setView] = useState<View>('reco');
   const editing = store.saved.find((s) => s.spotifyId === editingId && s.discovery);
+  if (store.demo) {
+    return (
+      <div className="empty">
+        <h2>Les découvertes ont besoin de vrais artistes</h2>
+        <p className="muted">
+          Ici, Sillon part de ce que tu écoutes pour trouver des artistes proches, suivre leurs sorties et prolonger tes playlists. Les artistes de la
+          démo sont inventés : connecte ton compte Spotify pour essayer.
+        </p>
+      </div>
+    );
+  }
   if (editing) {
     return (
       <div className="discover">
@@ -26,16 +36,6 @@ export default function Discover({ editingId, onCloseEdit }: { editingId: string
   }
   return (
     <div className="discover">
-      <SubTabs
-        tabs={[
-          { id: 'reco', label: 'Recommandations' },
-          { id: 'others', label: 'Playlists des autres' },
-          { id: 'radar', label: 'Radar de sorties' },
-          { id: 'dig', label: 'À creuser' },
-        ]}
-        value={view}
-        onChange={setView}
-      />
       {view === 'reco' && <Recommendations onCloseEdit={onCloseEdit} />}
       {view === 'others' && <OthersView />}
       {view === 'radar' && <Radar />}
@@ -288,8 +288,8 @@ function Recommendations({ editing, onCloseEdit }: { editing?: SavedPlaylist; on
             <AsyncButton onClick={() => store.playUris(targetList.map((r) => r.spotify.uri))}>▶ Lire {chosen.length ? 'la sélection' : 'tout'}</AsyncButton>
             <AsyncButton
               onClick={async () => {
-                await store.likeTracks(targetList.map((r) => r.spotify.id));
-                store.say(`${targetList.length} titre(s) liké(s).`);
+                const undo = await store.likeTracks(targetList.map((r) => r.spotify.id));
+                store.say(`${targetList.length} titre(s) liké(s).`, undo);
               }}
             >
               ❤ Liker
@@ -298,9 +298,9 @@ function Recommendations({ editing, onCloseEdit }: { editing?: SavedPlaylist; on
             <AsyncButton
               disabled={!target}
               onClick={async () => {
-                const added = await store.addToPlaylist(target, targetList.map((r) => r.spotify.id));
+                const { added, undo } = await store.addToPlaylist(target, targetList.map((r) => r.spotify.id));
                 const skipped = targetList.length - added;
-                store.say(`${added} titre(s) ajouté(s) à la playlist${skipped ? ` (${skipped} déjà présent(s))` : ''}.`);
+                store.say(`${added} titre(s) ajouté(s) à la playlist${skipped ? ` (${skipped} déjà présent(s))` : ''}.`, undo);
               }}
             >
               Ajouter
@@ -321,7 +321,7 @@ function Recommendations({ editing, onCloseEdit }: { editing?: SavedPlaylist; on
                 <AsyncButton onClick={() => store.queueUri(r.spotify.uri)} title="Ajouter à la file d’attente">
                   + File
                 </AsyncButton>
-                <AsyncButton onClick={() => store.likeTracks([r.spotify.id]).then(() => store.say(`« ${r.title} » liké.`))} title="Liker">
+                <AsyncButton onClick={() => store.likeTracks([r.spotify.id]).then((undo) => store.say(`« ${r.title} » liké.`, undo))} title="Liker">
                   ❤
                 </AsyncButton>
               </TrackRow>
@@ -358,8 +358,8 @@ function Radar() {
     if (!result) return;
     const uris = await radarTracks(result.releases, 'all');
     const name = `Radar de sorties · ${new Date().toLocaleDateString('fr-FR')}`;
-    const { count } = await store.createSimplePlaylist(name, `Les sorties des ${result.days} derniers jours de mes artistes — Sillon`, uris);
-    store.say(`Playlist « ${name} » créée (${count} titres).`);
+    const { count, undo } = await store.createSimplePlaylist(name, `Les sorties des ${result.days} derniers jours de mes artistes — Sillon`, uris);
+    store.say(`Playlist « ${name} » créée (${count} titres).`, undo);
   };
 
   return (
@@ -412,7 +412,7 @@ function Radar() {
                   </span>
                   <span className="row">
                     <AsyncButton onClick={() => store.playContext(r.album.uri)}>▶ Lire</AsyncButton>
-                    <AsyncButton onClick={() => sp.saveToLibrary([r.album.uri]).then(() => store.say(`« ${r.album.name} » ajouté à ta bibliothèque.`))}>
+                    <AsyncButton onClick={() => sp.saveToLibrary([r.album.uri]).then(() => store.say(`« ${r.album.name} » ajouté à ta bibliothèque.`, () => sp.removeFromLibrary([r.album.uri])))}>
                       + Bibliothèque
                     </AsyncButton>
                   </span>
@@ -513,7 +513,7 @@ function Dig() {
                           <TrackRow key={r.spotify.id} image={r.spotify.image ?? r.cover} title={r.title} subtitle={r.album} href={sp.trackUrl(r.spotify.id)}>
                             <PreviewButton url={r.preview} />
                             <AsyncButton onClick={() => store.queueUri(r.spotify.uri)}>+ File</AsyncButton>
-                            <AsyncButton onClick={() => store.likeTracks([r.spotify.id]).then(() => store.say(`« ${r.title} » liké.`))}>❤</AsyncButton>
+                            <AsyncButton onClick={() => store.likeTracks([r.spotify.id]).then((undo) => store.say(`« ${r.title} » liké.`, undo))}>❤</AsyncButton>
                           </TrackRow>
                         ))}
                       </ul>

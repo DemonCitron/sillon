@@ -16,6 +16,8 @@ import { StoreProvider, useStore } from './store';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+vi.setConfig({ testTimeout: 20_000 });
+
 type Item = { id: string | null; uri: string; name: string; type: string; is_local?: boolean };
 const T = (id: string): Item => ({ id, uri: `spotify:track:${id}`, name: `Titre ${id}`, type: 'track' });
 const full = (i: Item) => ({ ...i, duration_ms: 200_000, explicit: false, artists: [{ id: 'ar', name: 'Artiste' }], album: { id: 'al', name: 'Album', release_date: '2019-01-01', images: [] } });
@@ -213,5 +215,69 @@ describe('mode serveur', () => {
     await expect(detectServer()).rejects.toBeInstanceOf(ServerUnreachable);
     localStorage.clear();
     expect(await detectServer()).toBeNull();
+  });
+});
+
+describe('analyse automatique', () => {
+  /** Vraies attentes de l'app : 800 ms avant de se lancer. */
+  const wait = (ms: number) => act(async () => void (await new Promise((r) => setTimeout(r, ms))));
+  const analysis = () => {
+    const asked = { recco: 0, genres: 0 };
+    net((u) => {
+      if (u.hostname === 'api.reccobeats.com') {
+        asked.recco++;
+        return json({ content: [{ id: 'r', href: 'https://open.spotify.com/track/a', energy: 0.5, valence: 0.5, danceability: 0.5, acousticness: 0.1, instrumentalness: 0, liveness: 0.1, speechiness: 0.1, loudness: -6, tempo: 120, key: 1, mode: 1 }] });
+      }
+      if (u.hostname === 'musicbrainz.org') {
+        asked.genres++;
+        return json({ artists: [{ name: 'Artiste', score: 100, tags: [{ name: 'rock', count: 3 }] }] });
+      }
+      return undefined;
+    });
+    return asked;
+  };
+
+  it('démarre seule après la première lecture, va au bout, puis ne recommence pas', async () => {
+    remote.liked = ['a'];
+    const asked = analysis();
+    await mount();
+    await run(() => store.sync());
+    expect(store.analysis).toMatchObject({ tracks: 1, artists: 1 });
+    await wait(2600);
+    expect(store.task).toBeNull();
+    expect(store.analysis).toMatchObject({ tracks: 0, artists: 0, failed: null });
+    expect(store.index!.byId.get('a')!.families.length).toBeGreaterThan(0);
+    const before = { ...asked };
+    await wait(1200);
+    expect(asked).toEqual(before);
+  });
+
+  it('reste en pause quand on la met en pause, même après un rechargement', async () => {
+    remote.liked = ['a'];
+    const asked = analysis();
+    localStorage.setItem('sillon.analysisPaused', '1');
+    await mount();
+    await run(() => store.sync());
+    await wait(1200);
+    expect(store.analysis.paused).toBe(true);
+    expect(asked).toEqual({ recco: 0, genres: 0 });
+  });
+});
+
+describe('annuler', () => {
+  it('un like, un retrait de like et un ajout à une playlist se défont, sur Spotify aussi', async () => {
+    remote.liked = ['a'];
+    remote.playlists.set('P', [T('b')]);
+    await mount();
+    await run(() => store.sync());
+    let undo!: () => Promise<unknown>;
+    await run(async () => (undo = await store.unlikeTracks(['a'])));
+    await run(() => undo());
+    expect(store.library!.tracks.a.likedAt).toBeTruthy();
+    await run(async () => (undo = (await store.addToPlaylist('P', ['a'])).undo!));
+    expect(content('P')).toEqual(['track:b', 'track:a']);
+    await run(() => undo());
+    expect(content('P')).toEqual(['track:b']);
+    expect(store.library!.playlistItems!.P).toEqual(['b']);
   });
 });

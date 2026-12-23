@@ -6,6 +6,8 @@ import type { Library } from './types';
 
 export interface Persistence {
   readonly server: boolean;
+  /** Démo : tout reste en mémoire, rien ne touche aux données ni aux réglages réels. */
+  readonly demo?: boolean;
   load<T>(key: string): Promise<T | undefined>;
   /**
    * Enregistre un document. En mode serveur, s'il a changé ailleurs (autre appareil, tâche planifiée) :
@@ -31,6 +33,22 @@ export const localPersistence: Persistence = {
   changedKeys: async () => [],
   clear: kvClear,
 };
+
+export function demoPersistence(docs: Record<string, unknown>): Persistence {
+  const store = new Map(Object.entries(docs));
+  return {
+    server: false,
+    demo: true,
+    load: async <T>(key: string) => store.get(key) as T | undefined,
+    save: async (key, value) => {
+      store.set(key, value);
+      return {};
+    },
+    patchLibrary: async (_op, next) => void store.set('library', next),
+    changedKeys: async () => [],
+    clear: async () => store.clear(),
+  };
+}
 
 export function serverPersistence(): Persistence {
   const revs = new Map<string, number>();

@@ -19,8 +19,8 @@ export interface Suggestion {
 }
 
 export const KIND_LABELS: Record<SuggestionKind, string> = {
-  ambiance: 'Ambiances détectées',
-  mood: 'Moods',
+  ambiance: 'Trouvées dans ta musique',
+  mood: 'Par ambiance',
   genre: 'Genres',
   era: 'Époques',
   rediscover: 'Redécouvertes',

@@ -7,10 +7,13 @@ export type LibraryOp =
   | { op: 'like'; ids: string[]; at: string; tracks?: Track[] }
   | { op: 'unlike'; ids: string[] }
   | { op: 'follow'; ids: string[] }
+  | { op: 'unfollow'; ids: string[] }
   /** Nouveau contenu complet d'une playlist (URIs, dans l'ordre). */
   | { op: 'playlistContent'; id: string; uris: string[]; name?: string }
   | { op: 'playlistAdd'; id: string; ids: string[]; tracks?: Track[] }
-  | { op: 'playlistDelete'; id: string };
+  | { op: 'playlistDelete'; id: string }
+  /** Annule une suppression : la playlist revient avec son contenu (absent si elle n'était pas synchronisée). */
+  | { op: 'playlistRestore'; id: string; meta: PlaylistMeta; uris?: string[] };
 
 export const trackIdOf = (uri: string) => uri.match(/^spotify:track:(.+)$/)?.[1];
 
@@ -57,9 +60,10 @@ export function applyLibraryOp(lib: Library, o: LibraryOp): Library {
       return patchTracks(withTracks(lib, o.tracks), o.ids, (t) => (t.likedAt ? t : { ...t, likedAt: o.at }));
     case 'unlike':
       return patchTracks(lib, o.ids, ({ likedAt: _, ...t }) => t);
-    case 'follow': {
+    case 'follow':
+    case 'unfollow': {
       const artists = { ...lib.artists };
-      for (const id of o.ids) if (artists[id]) artists[id] = { ...artists[id], followed: true };
+      for (const id of o.ids) if (artists[id]) artists[id] = { ...artists[id], followed: o.op === 'follow' };
       return { ...lib, artists };
     }
     case 'playlistContent':
@@ -69,6 +73,11 @@ export function applyLibraryOp(lib: Library, o: LibraryOp): Library {
       const current = playlistContent(next, o.id);
       if (current) return setContent(next, o.id, [...current, ...o.ids.map((id) => `spotify:track:${id}`)]);
       return { ...next, playlists: next.playlists.map((p) => (p.id === o.id ? { ...p, trackCount: p.trackCount + o.ids.length, snapshotId: undefined } : p)) };
+    }
+    case 'playlistRestore': {
+      if (lib.playlists.some((p) => p.id === o.id)) return lib;
+      const next = { ...lib, playlists: [...lib.playlists, { ...o.meta, id: o.id, snapshotId: undefined }] };
+      return o.uris ? setContent({ ...next, playlistItems: { ...next.playlistItems, [o.id]: [] } }, o.id, o.uris) : next;
     }
     case 'playlistDelete': {
       const next = setContent(lib, o.id, []);

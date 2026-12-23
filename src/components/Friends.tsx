@@ -207,8 +207,8 @@ function FriendPanel({ me, them, live }: { me: TasteCard; them: TasteCard; live?
             onClick={async () => {
               const tracks = blend(me, them, 50);
               const name = `Blend ${me.name} × ${them.name}`;
-              const { count } = await store.createSimplePlaylist(name, `Un tiers de titres en commun, puis vos favoris en alternance — Sillon`, tracks.map((t) => t.uri));
-              store.say(`« ${name} » créée (${count} titres).`);
+              const { count, undo } = await store.createSimplePlaylist(name, `Un tiers de titres en commun, puis vos favoris en alternance — Sillon`, tracks.map((t) => t.uri));
+              store.say(`« ${name} » créée (${count} titres).`, undo);
             }}
           >
             Créer notre Blend

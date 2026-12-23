@@ -3,7 +3,7 @@
 import 'fake-indexeddb/auto';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import App from './App';
 import { kvClear, kvSet } from './lib/db';
 import { defaultRule } from './lib/generator';
@@ -73,6 +73,10 @@ const goTo = async (hash: string) => {
 };
 const text = () => box.textContent!;
 
+vi.setConfig({ testTimeout: 30_000 });
+// Les écrans se chargent à la demande : on les met en cache une fois, pour ne pas mesurer leur chargement.
+beforeAll(() => Promise.all(Object.values(import.meta.glob('./components/*.tsx')).map((load) => load())), 30_000);
+
 beforeEach(async () => {
   await kvClear();
   localStorage.clear();
@@ -115,7 +119,7 @@ afterEach(async () => {
 
 it('tous les écrans s’affichent', async () => {
   const seen: Record<string, string> = {};
-  for (const hash of ['#/stats/bibliotheque', '#/stats/ecoutes', '#/stats/amis', '#/creer/idees', '#/creer/sur-mesure', '#/playlists', '#/decouvrir', '#/ranger', '#/reglages']) {
+  for (const hash of ['#/accueil', '#/stats/bibliotheque', '#/stats/ecoutes', '#/stats/carte', '#/stats/amis', '#/creer/simple', '#/creer/idees', '#/creer/sur-mesure', '#/playlists', '#/decouvrir', '#/decouvrir/sorties', '#/decouvrir/a-creuser', '#/ranger', '#/playlists/ranger/sante', '#/playlists/ranger/sauvegardes', '#/reglages']) {
     await goTo(hash);
     seen[hash] = box.querySelector('main')?.textContent ?? '';
     expect(seen[hash].length, hash).toBeGreaterThan(80);

@@ -69,7 +69,7 @@ export default function MyPlaylists({ onEdit, onDuplicate }: { onEdit: (s: Saved
       <section>
         <div className="toolbar">
           <h3>Créées par Sillon</h3>
-          <span className="muted small">recettes (nouveau tirage à chaque actualisation, retouches gardées) et découvertes (titres likés remplacés par du neuf)</span>
+          <span className="muted small">« Actualiser » renouvelle les titres en gardant tes retouches</span>
           <span className="spacer" />
           {store.saved.length > 1 && (
             <button className="ghost small" onClick={refreshAll} disabled={!!busy}>
@@ -105,7 +105,7 @@ export default function MyPlaylists({ onEdit, onDuplicate }: { onEdit: (s: Saved
                       {new Date(s.updatedAt).toLocaleDateString('fr-FR')}
                     </span>
                     {(learned.more.length > 0 || learned.less.length > 0) && (
-                      <span className="muted small" title="D’après ce que tu likes, ranges, retires ou skippes dans cette playlist">
+                      <span className="muted small" title="D’après ce que tu likes, ranges, retires ou passes dans cette playlist">
                         {learned.more.length > 0 && `Plus de : ${learned.more.slice(0, 4).join(', ')}`}
                         {learned.more.length > 0 && learned.less.length > 0 && ' · '}
                         {learned.less.length > 0 && `Moins de : ${learned.less.slice(0, 4).join(', ')}`}
@@ -201,7 +201,7 @@ export default function MyPlaylists({ onEdit, onDuplicate }: { onEdit: (s: Saved
           <input className="filter" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filtrer…" aria-label="Filtrer les playlists" />
         </header>
         {!others.length ? (
-          <p className="muted small">{filter ? 'Aucune playlist ne correspond.' : 'Aucune autre playlist (resynchronise si tu viens d’en créer).'}</p>
+          <p className="muted small">{filter ? 'Aucune playlist ne correspond.' : 'Aucune autre playlist (actualise la bibliothèque si tu viens d’en créer une).'}</p>
         ) : (
           <ul className="rows">
             {others.map((p) => (

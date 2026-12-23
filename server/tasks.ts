@@ -42,7 +42,7 @@ const autoState = (userId: string) => ({ ...emptyAutoState(), ...getDoc<Partial<
 
 function requireLibrary(userId: string): Library {
   const lib = getDoc<Library>(userId, 'library');
-  if (!lib) throw new Error('Bibliothèque pas encore synchronisée');
+  if (!lib) throw new Error('Bibliothèque pas encore chargée');
   return lib;
 }
 
@@ -197,7 +197,7 @@ async function enrich(ctx: TaskContext): Promise<TaskResult> {
     flush(true);
   }
   const after = known();
-  return `+${after.f - before.f} audio-features, +${after.t - before.t} artistes avec genres`;
+  return `+${after.f - before.f} titres analysés, +${after.t - before.t} artistes avec genres`;
 }
 
 /** Écrit le résultat d'une mise à jour de découvertes, sans écraser une modification faite entre-temps. */

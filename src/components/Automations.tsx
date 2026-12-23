@@ -182,7 +182,7 @@ export default function AutomationsPage() {
           <header>
             <label className="check auto-title">
               <input type="checkbox" checked={a.librarySync.enabled} onChange={(e) => set((x) => ({ ...x, librarySync: { ...x.librarySync, enabled: e.target.checked } }))} />
-              <h3>Synchro de la bibliothèque</h3>
+              <h3>Lecture de la bibliothèque</h3>
             </label>
           </header>
           <p className="muted small">Likés, playlists, tops, artistes suivis ; sauvegarde des playlists si elles ont changé.</p>
@@ -194,7 +194,7 @@ export default function AutomationsPage() {
             </label>
           </div>
           <JobRow kind="sync">
-            <AsyncButton onClick={() => store.runServerJob('enrich')}>Enrichir seulement</AsyncButton>
+            <AsyncButton onClick={() => store.runServerJob('enrich')}>Analyser seulement</AsyncButton>
           </JobRow>
         </section>
 

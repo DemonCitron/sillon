@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { togglePreview, usePreview } from '../lib/preview';
 import { useStore } from '../store';
 import type { EnrichedTrack } from '../lib/indexer';
@@ -7,6 +7,10 @@ import { camelotLabel, SORT_GROUPS, SORT_LABELS, toCamelot } from '../lib/orderi
 import { trackUrl } from '../lib/spotify';
 import type { Bar } from '../lib/stats';
 import type { Range, SortMode } from '../lib/types';
+import { reducedMotion } from './visuals';
+
+/** « 🌙 Chill » → « Chill ». */
+export const stripEmoji = (s: string) => s.replace(/^\p{Extended_Pictographic}\uFE0F?\s*/u, '');
 
 // ---------- Options d'ordre (à placer dans un <select>) ----------
 
@@ -43,10 +47,25 @@ export function BarChart({
   onSelect?: (b: Bar) => void;
   emptyText?: string;
 }) {
+  // Quand le classement change, chaque barre glisse jusqu'à sa nouvelle place au lieu d'y sauter.
+  const list = useRef<HTMLUListElement>(null);
+  const tops = useRef(new Map<string, number>());
+  useLayoutEffect(() => {
+    const next = new Map<string, number>();
+    for (const li of (list.current?.children ?? []) as Iterable<HTMLElement>) {
+      const key = li.dataset.key!;
+      const before = tops.current.get(key);
+      next.set(key, li.offsetTop);
+      if (before !== undefined && before !== li.offsetTop && !reducedMotion()) {
+        li.animate?.([{ transform: `translateY(${before - li.offsetTop}px)` }, { transform: 'none' }], { duration: 600, easing: 'cubic-bezier(.2,.8,.2,1)' });
+      }
+    }
+    tops.current = next;
+  }, [bars]);
   if (!bars.length) return <p className="muted small">{emptyText}</p>;
   const top = max ?? Math.max(...bars.map((b) => b.value));
   return (
-    <ul className="bars">
+    <ul className="bars" ref={list}>
       {bars.map((b) => {
         const content = (
           <>
@@ -58,7 +77,7 @@ export function BarChart({
           </>
         );
         return (
-          <li key={b.key} title={`${b.label} : ${format(b.value)}`}>
+          <li key={b.key} data-key={b.key} title={`${b.label} : ${format(b.value)}`}>
             {onSelect ? (
               <button className="bar-row clickable" onClick={() => onSelect(b)}>
                 {content}
@@ -83,7 +102,7 @@ export function Columns({ bars, unit }: { bars: Bar[]; unit: string }) {
     <figure className="columns-fig">
       <div className="columns" role="img" aria-label={bars.map((b) => `${b.label} : ${b.value} ${unit}`).join(', ')}>
         {bars.map((b, i) => (
-          <div className="col" key={b.key} title={`${b.label} : ${b.value.toLocaleString('fr-FR')} ${unit}`}>
+          <div className="col" key={b.key} style={{ '--d': `${Math.min(i, 30) * 18}ms` } as React.CSSProperties} title={`${b.label} : ${b.value.toLocaleString('fr-FR')} ${unit}`}>
             <span className="col-value">{b.value === top ? b.value.toLocaleString('fr-FR') : ''}</span>
             <span className="col-fill" style={{ height: `calc((100% - 16px) * ${Math.max(0.02, b.value / top)})` }} />
             <span className="col-label">{i % step === 0 ? short(b.label) : ''}</span>
@@ -286,7 +305,7 @@ export function TrackList({
             </span>
             <span className="tl-tags">
               {t.moods.slice(0, 2).map((m) => (
-                <span key={m} className="tag" title={t.moodSource === 'tags' ? 'estimé via les tags' : 'd’après l’audio'}>
+                <span key={m} className="tag" title={t.moodSource === 'tags' ? 'estimé d’après l’artiste' : 'd’après le son du morceau'}>
                   {MOOD_BY_ID[m].emoji} {MOOD_BY_ID[m].label}
                 </span>
               ))}
@@ -316,13 +335,16 @@ export function SubTabs<T extends string>({
   tabs,
   value,
   onChange,
+  minor,
 }: {
   tabs: { id: T; label: string; badge?: number }[];
   value: T;
   onChange: (v: T) => void;
+  /** Deuxième niveau : présentation plus légère, pour ne pas confondre avec les onglets de la page. */
+  minor?: boolean;
 }) {
   return (
-    <nav className="subtabs" role="tablist">
+    <nav className={minor ? 'subtabs minor' : 'subtabs'} role="tablist">
       {tabs.map((t) => (
         <button key={t.id} role="tab" aria-selected={value === t.id} className={value === t.id ? 'subtab active' : 'subtab'} onClick={() => onChange(t.id)}>
           {t.label}

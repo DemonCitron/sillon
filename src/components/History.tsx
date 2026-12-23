@@ -1,9 +1,12 @@
 import { useMemo, useRef, useState } from 'react';
+import { normalizeName } from '../lib/enrich';
+import { defaultRule } from '../lib/generator';
 import type { HistoryStore } from '../lib/history';
 import {
   availablePeriods,
   computeHistoryStats,
   CONTEXTS,
+  genresOfPeriod,
   loyalArtists,
   moodByMoment,
   rankedUris,
@@ -12,10 +15,13 @@ import {
   yearsSummary,
   type Ranked,
 } from '../lib/historyStats';
+import { familyLabel } from '../lib/social';
 import { trackUrl } from '../lib/spotify';
+import type { Rule } from '../lib/types';
 import { useStore } from '../store';
 import RecapView from './Recap';
-import { AsyncButton, BarChart, Columns, Heatmap, SubTabs, TrackRow } from './ui';
+import { AsyncButton, BarChart, Columns, Heatmap, stripEmoji, SubTabs, TrackRow } from './ui';
+import { CountUp, Disc } from './visuals';
 
 type View = 'overview' | 'recap' | 'habits' | 'time';
 const MONTHS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
@@ -26,10 +32,15 @@ const monthLabel = (k: string) => {
   return `${MONTHS[Number(m) - 1]} ${y}`;
 };
 
-export default function History() {
+interface Links {
+  onOpenRule: (r: Rule) => void;
+  onOpenArtist: (id: string) => void;
+}
+
+export default function History(links: Links) {
   const { history } = useStore();
   if (!history || history.ts.length === 0) return <ImportPanel first />;
-  return <HistoryView h={history} />;
+  return <HistoryView h={history} {...links} />;
 }
 
 function ImportPanel({ first }: { first?: boolean }) {
@@ -58,7 +69,7 @@ function ImportPanel({ first }: { first?: boolean }) {
         <>
           <h2>Tes vraies stats d’écoute</h2>
           <p className="muted">
-            L’API Spotify ne donne que tes 50 dernières écoutes. Pour des stats complètes, importe ton historique :
+            Spotify ne donne aux apps que tes 50 dernières écoutes. Pour des stats complètes, importe ton historique :
             c’est gratuit et ça ne quitte pas ton navigateur.
           </p>
           <ol className="small">
@@ -76,7 +87,7 @@ function ImportPanel({ first }: { first?: boolean }) {
               <code>StreamingHistory_music_*.json</code>).
             </li>
           </ol>
-          <p className="muted small">En attendant, chaque synchro ajoute tes 50 dernières écoutes, et le worker optionnel (Réglages) les enregistre en continu.</p>
+          <p className="muted small">En attendant, chaque actualisation de ta bibliothèque ajoute tes 50 dernières écoutes, et une option dans Réglages permet de les enregistrer en continu.</p>
         </>
       )}
       <div
@@ -118,7 +129,7 @@ function LastfmImport() {
       {!hasKey && <p className="warn small">Il faut d’abord une clé API Last.fm gratuite (Réglages › Source des genres).</p>}
       <div className="row wrap">
         <input value={user} onChange={(e) => setUser(e.target.value.trim())} onBlur={() => store.updateSettings({ lastfmUser: user })} placeholder="Pseudo Last.fm" aria-label="Pseudo Last.fm" spellCheck={false} />
-        <AsyncButton disabled={!hasKey || !store.settings.lastfmUser || store.settings.lastfmUser !== user || !!store.task} onClick={store.importLastfm}>
+        <AsyncButton disabled={!hasKey || !store.settings.lastfmUser || store.settings.lastfmUser !== user || store.task?.kind === 'sync'} onClick={store.importLastfm}>
           Importer
         </AsyncButton>
       </div>
@@ -126,13 +137,24 @@ function LastfmImport() {
   );
 }
 
-function HistoryView({ h }: { h: HistoryStore }) {
-  const { library, features, unlikeTracks, say } = useStore();
+function HistoryView({ h, onOpenRule, onOpenArtist }: { h: HistoryStore } & Links) {
+  const { library, index, features, unlikeTracks, say } = useStore();
   const periods = useMemo(() => availablePeriods(h), [h]);
   const [periodId, setPeriodId] = useState('12m');
   const period = periods.find((p) => p.id === periodId) ?? periods[0];
   const stats = useMemo(() => computeHistoryStats(h, period), [h, period]);
   const [view, setView] = useState<View>('overview');
+  const [grid, setGrid] = useState(false);
+  // L'historique ne connaît les artistes que par leur nom : on les rattache à ceux de la bibliothèque.
+  const artistIds = useMemo(() => new Map(Object.values(library?.artists ?? {}).map((a) => [normalizeName(a.name), a.id])), [library]);
+  const idOf = (artist: string) => artistIds.get(normalizeName(artist));
+  const genres = useMemo(
+    () =>
+      genresOfPeriod(h, period, (artist) => index?.artistProfiles.get(artistIds.get(normalizeName(artist)) ?? '')?.families[0])
+        .slice(0, 8)
+        .map((g) => ({ key: g.family, label: familyLabel(g.family), value: g.ms / 3_600_000 })),
+    [h, period, index, artistIds],
+  );
 
   const first = new Date(h.ts[0]).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
   const imageOf = (key: string) => library?.tracks[key]?.album.image;
@@ -163,13 +185,16 @@ function HistoryView({ h }: { h: HistoryStore }) {
         ]}
         value={view}
         onChange={setView}
+        minor
       />
 
       {view === 'overview' && (
         <>
           <section className="kpis">
             <div className="kpi hero">
-              <span className="kpi-value">{hours(stats.totalMs)} h</span>
+              <span className="kpi-value">
+                <CountUp value={stats.totalMs / 3_600_000} /> h
+              </span>
               <span className="kpi-label">d’écoute · {period.label.toLowerCase()}</span>
             </div>
             <Kpi value={stats.streams.toLocaleString('fr-FR')} label="écoutes de plus de 30 s" />
@@ -180,14 +205,25 @@ function HistoryView({ h }: { h: HistoryStore }) {
           </section>
 
           <div className="grid">
-            <Panel title="Quand tu écoutes" hint="minutes par jour et par heure">
-              <Heatmap data={stats.heatmap} />
+            <Panel title="Ta semaine" hint="un sillon par jour, un tour par 24 h">
+              {grid ? <Heatmap data={stats.heatmap} /> : <Disc heatmap={stats.heatmap} title="Ta semaine" subtitle="touche un sillon" />}
+              <button className="link" onClick={() => setGrid(!grid)}>
+                {grid ? 'Voir le disque' : 'Voir en tableau'}
+              </button>
+            </Panel>
+            <Panel title="Tes genres" hint="heures d’écoute · touche un genre pour en faire une playlist">
+              <BarChart
+                bars={genres}
+                format={(v) => `${v.toFixed(v < 10 ? 1 : 0)} h`}
+                onSelect={(b) => onOpenRule({ ...defaultRule(), families: [b.key], sort: 'affinity' })}
+                emptyText="Les genres apparaîtront quand l’analyse de tes artistes aura avancé."
+              />
             </Panel>
             <Panel title="Heures d’écoute par mois">
               <Columns bars={stats.perMonth.map((m) => ({ key: m.key, label: m.key.slice(2).replace('-', '/'), value: Math.round(m.value / 60) }))} unit="h" />
             </Panel>
-            <Panel title="Top artistes" hint="heures d’écoute">
-              <BarChart bars={stats.topArtists.slice(0, 15).map((a) => ({ key: a.key, label: a.key, value: a.ms / 3_600_000 }))} format={(v) => `${v.toFixed(v < 10 ? 1 : 0)} h`} />
+            <Panel title="Top artistes" hint="touche un artiste pour voir sa fiche">
+              <BarChart onSelect={(b) => (idOf(b.key) ? onOpenArtist(idOf(b.key)!) : say(`${b.key} n’est pas dans ta bibliothèque : pas de fiche à montrer.`))} bars={stats.topArtists.slice(0, 15).map((a) => ({ key: a.key, label: a.key, value: a.ms / 3_600_000 }))} format={(v) => `${v.toFixed(v < 10 ? 1 : 0)} h`} />
             </Panel>
             <Panel title="Top albums" hint="heures d’écoute">
               <BarChart
@@ -234,7 +270,7 @@ function HistoryView({ h }: { h: HistoryStore }) {
                 </ul>
               )}
             </Panel>
-            <Panel title="Titres que tu skippes" hint="au moins 5 écoutes, skippés plus d’une fois sur deux">
+            <Panel title="Titres que tu passes" hint="au moins 5 écoutes, passés plus d’une fois sur deux">
               {stats.skippedTracks.length === 0 ? (
                 <p className="muted small">Rien à signaler (ou ton export ne contient pas l’info de skip).</p>
               ) : (
@@ -244,7 +280,7 @@ function HistoryView({ h }: { h: HistoryStore }) {
                     return (
                       <TrackRow key={t.key} image={imageOf(t.key)} title={t.name} subtitle={t.artist} href={t.key.startsWith('n:') ? undefined : trackUrl(t.key)} meta={`${Math.round(r.rate * 100)}% skip · ${r.plays}×`}>
                         {likedIds.has(t.key) && (
-                          <AsyncButton onClick={() => unlikeTracks([t.key]).then(() => say(`« ${t.name} » retiré de tes likés.`))} title="Retirer de tes titres likés">
+                          <AsyncButton onClick={() => unlikeTracks([t.key]).then((undo) => say(`« ${t.name} » retiré de tes likés.`, undo))} title="Retirer de tes titres likés">
                             Retirer le like
                           </AsyncButton>
                         )}
@@ -254,7 +290,7 @@ function HistoryView({ h }: { h: HistoryStore }) {
                 </ul>
               )}
             </Panel>
-            <Panel title="Artistes les plus skippés" hint="au moins 15 écoutes">
+            <Panel title="Artistes que tu passes le plus" hint="au moins 15 écoutes">
               <BarChart bars={stats.skippedArtists.slice(0, 12).map((r) => ({ key: String(r.key), label: String(r.key), value: r.rate }))} format={(v) => `${Math.round(v * 100)}%`} max={1} emptyText="Aucun artiste skippé plus d’une fois sur deux." />
             </Panel>
             <MoodPanel h={h} period={period} features={features} />
@@ -304,8 +340,8 @@ function CreateFromHistory({ h, rows, name, description }: { h: HistoryStore; ro
       <AsyncButton
         className="primary small"
         onClick={async () => {
-          const { count } = await createSimplePlaylist(name, description, uris);
-          say(`Playlist « ${name} » créée (${count} titres).`);
+          const { count, undo } = await createSimplePlaylist(name, description, uris);
+          say(`Playlist « ${name} » créée (${count} titres).`, undo);
         }}
       >
         Créer la playlist ({uris.length})
@@ -344,7 +380,7 @@ function MoodPanel({ h, period, features }: { h: HistoryStore; period: { from: n
     <section className="panel">
       <header>
         <h3>Humeur × moment</h3>
-        <span className="muted small">{has ? `${Math.round(m.coverage * 100)}% du temps d’écoute analysé` : 'lance l’enrichissement'}</span>
+        <span className="muted small">{has ? `${Math.round(m.coverage * 100)}% du temps d’écoute analysé` : 'analyse en cours'}</span>
       </header>
       {has ? (
         <>
@@ -354,7 +390,7 @@ function MoodPanel({ h, period, features }: { h: HistoryStore; period: { from: n
           <Columns bars={m.byMonth.map((b, i) => ({ key: String(i), label: MONTHS[i], value: Math.round(b.valence * 100) }))} unit="% de positivité" />
         </>
       ) : (
-        <p className="muted small">Il faut les audio-features de tes titres les plus écoutés : clique sur « Enrichir » en haut (les 3 000 titres les plus écoutés sont inclus).</p>
+        <p className="muted small">Ce graphique apparaîtra quand Sillon aura analysé le son de tes titres les plus écoutés.</p>
       )}
     </section>
   );
@@ -427,7 +463,7 @@ function TimeView({ h, stats, imageOf }: { h: HistoryStore; stats: ReturnType<ty
                       .join(', ')}
                     …
                   </span>
-                  <CreateFromHistory h={h} rows={c.rows} name={c.label.replace(/^\p{Extended_Pictographic}️?\s*/u, '')} description="Mes titres de ce moment, d’après mon historique — Sillon" />
+                  <CreateFromHistory h={h} rows={c.rows} name={stripEmoji(c.label)} description="Mes titres de ce moment, d’après mon historique — Sillon" />
                 </div>
               </div>
             ))}

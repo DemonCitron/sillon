@@ -382,6 +382,18 @@ export const CONTEXTS: { id: string; label: string; test: (d: Date) => boolean }
   { id: 'weekend', label: '🛋️ Tes week-ends', test: (d) => d.getDay() === 0 || d.getDay() === 6 },
 ];
 
+/** Temps d'écoute par genre sur une période. `familyOf` : genre d'un artiste (par son nom), s'il est connu. */
+export function genresOfPeriod(h: HistoryStore, p: { from: number; to: number }, familyOf: (artist: string) => string | undefined): { family: string; ms: number }[] {
+  const [start, end] = rangeOf(h, p);
+  const families = h.tracks.map((t) => familyOf(t.artist));
+  const m = new Map<string, number>();
+  for (let i = start; i < end; i++) {
+    const f = families[h.track[i]];
+    if (f) m.set(f, (m.get(f) ?? 0) + h.ms[i]);
+  }
+  return [...m.entries()].map(([family, ms]) => ({ family, ms })).sort((a, b) => b.ms - a.ms);
+}
+
 export interface MoodMoment {
   byHour: { energy: number; valence: number; weight: number }[];
   byMonth: { energy: number; valence: number; weight: number }[];

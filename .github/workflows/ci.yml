@@ -55,7 +55,10 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # App Spotify du site : le Client ID est public (PKCE). À définir dans Settings › Secrets and variables › Actions › Variables.
       - run: npm run build:pages
+        env:
+          VITE_SPOTIFY_CLIENT_ID: ${{ vars.SPOTIFY_CLIENT_ID }}
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

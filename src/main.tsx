@@ -4,7 +4,19 @@ import App from './App';
 import { getAccessToken } from './lib/auth';
 import { detectServer, ServerUnreachable, serverToken } from './lib/remote';
 import { setTokenSource } from './lib/spotify';
+import { applyTheme, loadTheme } from './lib/theme';
 import './styles.css';
+
+applyTheme(loadTheme());
+
+// Une nouvelle version publiée pendant que l'app est ouverte retire les anciens écrans : on recharge, une seule fois.
+window.addEventListener('vite:preloadError', (e) => {
+  const K = 'sillon.reloadedAt';
+  if (!navigator.onLine || Date.now() - Number(sessionStorage.getItem(K)) < 60_000) return;
+  e.preventDefault();
+  sessionStorage.setItem(K, String(Date.now()));
+  location.reload();
+});
 
 // Mode serveur (auto-hébergé) si /api/config répond ; sinon tout se passe dans le navigateur.
 detectServer().then((server) => {

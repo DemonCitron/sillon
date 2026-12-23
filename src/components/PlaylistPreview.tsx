@@ -4,6 +4,7 @@ import { playlistUrl } from '../lib/spotify';
 import type { Rule, SavedPlaylist } from '../lib/types';
 import { useStore } from '../store';
 import { totalDuration, TrackList } from './ui';
+import { EnergyCurve } from './visuals';
 
 /**
  * Aperçu d'une playlist générée : on peut retirer des titres, relancer le tirage,
@@ -71,6 +72,10 @@ export default function PlaylistPreview({
       const p = { name: name.trim() || auto.name, description: auto.description, isPublic, tracks, rule: effectiveRule, pool };
       const saved = editing ? await store.updateLivingPlaylist(editing.spotifyId, p) : await store.createPlaylist(p);
       setCreated(saved.spotifyId);
+      if (!editing) {
+        const undo = store.undoCreation(saved.spotifyId);
+        store.say(`« ${saved.name} » créée sur Spotify.`, () => undo().then(() => setCreated(null)));
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -94,7 +99,7 @@ export default function PlaylistPreview({
             )}
             {removed.length > 0 && ` · ${removed.length} retiré(s) à la main`}
             {result.missingFeatures > 0 &&
-              ` · ${result.missingFeatures} écartés faute d’audio-features (lance l’enrichissement)`}
+              ` · ${result.missingFeatures} pas encore analysés`}
           </p>
         </div>
         <span className="row">
@@ -156,15 +161,23 @@ export default function PlaylistPreview({
           {nameTaken && <p className="warn small">Une playlist porte déjà ce nom sur ton compte : Spotify en créera une deuxième.</p>}
           {created && (
             <p className="success small">
-              {editing ? 'Modifications enregistrées sur Spotify.' : 'Playlist créée. Tu la retrouves dans « Mes playlists » pour l’actualiser plus tard.'}
+              {editing ? 'Modifications enregistrées sur Spotify.' : 'Playlist créée. Tu la retrouves dans « Playlists » pour l’actualiser plus tard.'}
             </p>
           )}
           {error && <p className="error-text small">{error}</p>}
+          <EnergyCurve tracks={tracks} />
           <TrackList
             tracks={tracks}
             showDjInfo={djInfo}
             onPlay={(i) => store.playUris(tracks.map((t) => t.track.uri), i)}
-            onRemove={created ? undefined : (id) => setRemoved([...removed, id])}
+            onRemove={
+              created
+                ? undefined
+                : (id) => {
+                    setRemoved([...removed, id]);
+                    store.say(`« ${index.byId.get(id)?.track.name ?? 'Titre'} » retiré et remplacé.`, async () => setRemoved((r) => r.filter((x) => x !== id)));
+                  }
+            }
             removeHint="Retirer (remplacé par un autre titre s’il en reste, et jamais remis lors des actualisations)"
           />
         </>

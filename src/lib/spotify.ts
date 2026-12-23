@@ -35,7 +35,18 @@ async function authHeaders(force = false): Promise<Record<string, string>> {
   };
 }
 
+/** Compte absent de « User Management » de l'app Spotify utilisée. */
+export const NOT_INVITED = 'Ton compte Spotify n’est pas encore invité sur cette app.';
+
+/** Mode démo : répond à la place de Spotify, sans aucun appel réseau. */
+export type ApiHandler = (path: string, init: RequestInit) => unknown;
+let handler: ApiHandler | null = null;
+export function setApiHandler(h: ApiHandler | null) {
+  handler = h;
+}
+
 export async function api<T>(path: string, init: RequestInit = {}, signal?: AbortSignal): Promise<T> {
+  if (handler) return (await handler(path, init)) as T;
   const url = path.startsWith('http') ? path : BASE + path;
   const res = await fetchWithRetry(
     url,
@@ -55,8 +66,9 @@ export async function api<T>(path: string, init: RequestInit = {}, signal?: Abor
         ? `le quota de ton app développeur est épuisé (il est partagé par toutes tes apps Spotify). Rien à corriger : réessaie ${retryDelay(res)}.`
         : `trop de requêtes, réessaie ${retryDelay(res)}.`;
     }
+    if (res.status === 403 && /registered/i.test(`${message} ${raw}`)) throw new HttpError(403, NOT_INVITED);
     if (res.status === 403 && /premium/i.test(message)) message = 'Cette action nécessite Spotify Premium.';
-    else if (res.status === 403) message += ' — ton compte est-il bien ajouté aux utilisateurs de l’app (Dashboard > User Management) ?';
+    else if (res.status === 403) message += ' — ce compte a-t-il bien été invité sur l’app Spotify utilisée par Sillon ?';
     if (res.status === 404 && url.includes('/me/player')) message = 'Aucun appareil Spotify actif : ouvre Spotify sur ton téléphone ou ordinateur.';
     throw new HttpError(res.status, `Spotify : ${message}`);
   }
@@ -318,6 +330,16 @@ export async function deletePlaylist(id: string) {
   } catch (e) {
     if (!(e instanceof HttpError) || (e.status !== 404 && e.status !== 405)) throw e;
     await api(`/playlists/${id}/followers`, { method: 'DELETE' });
+  }
+}
+
+/** Remet dans la bibliothèque une playlist qu'on vient de supprimer : son contenu est intact chez Spotify. */
+export async function followPlaylist(id: string) {
+  try {
+    await saveToLibrary([`spotify:playlist:${id}`]);
+  } catch (e) {
+    if (!(e instanceof HttpError) || (e.status !== 404 && e.status !== 405)) throw e;
+    await api(`/playlists/${id}/followers`, { method: 'PUT', body: JSON.stringify({ public: false }) });
   }
 }
 

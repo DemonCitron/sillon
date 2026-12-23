@@ -1,11 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { FAMILY_BY_ID } from '../lib/genres';
 import { defaultRule, formatMinutes, STAGE_PRESETS } from '../lib/generator';
 import { MOODS } from '../lib/moods';
 import type { Rule, SavedPlaylist, SortMode, Source, Stage } from '../lib/types';
 import { useStore } from '../store';
 import PlaylistPreview from './PlaylistPreview';
-import { ChipSelect, RangeField, SortOptions, type Option } from './ui';
+import { ChipSelect, RangeField, SortOptions, stripEmoji, type Option } from './ui';
 
 const PRESETS: { label: string; rule: Partial<Rule> }[] = [
   { label: '🏃 Running', rule: { energy: [0.7, 1], tempo: [140, 190], sort: 'harmonic', maxTracks: 60 } },
@@ -23,7 +23,7 @@ const HISTORY_PRESETS: { label: string; rule: Partial<Rule> }[] = [
   { label: '🕰️ Favoris perdus de vue', rule: { minPlays: 10, notPlayedForDays: 180, sort: 'affinity', maxTracks: 50 } },
   { label: '🔁 En boucle en ce moment', rule: { minPlays: 3, playedWithinDays: 30, sort: 'affinity', maxTracks: 40 } },
   { label: '🌱 Découvertes de l’année', rule: { discoveredWithinDays: 365, minPlays: 5, sort: 'affinity', maxTracks: 60 } },
-  { label: '🚫 Sans les titres que je skippe', rule: { maxSkipRate: 0.3, minPlays: 3, sort: 'shuffle', maxTracks: 60 } },
+  { label: '🚫 Sans les titres que je passe', rule: { maxSkipRate: 0.3, minPlays: 3, sort: 'shuffle', maxTracks: 60 } },
 ];
 
 const LAST_PLAYED = [
@@ -124,7 +124,7 @@ export default function Builder({ initialRule, editing, onCancelEdit }: { initia
             {[...PRESETS, ...(index.hasHistory ? HISTORY_PRESETS : [])].map((p) => (
               <button key={p.label} className="chip" onClick={() => {
                   setRule({ ...defaultRule(), ...p.rule });
-                  setPresetName(p.label.replace(/^\p{Extended_Pictographic}\uFE0F?\s*/u, ''));
+                  setPresetName(stripEmoji(p.label));
                 }}
               >
                 {p.label}
@@ -132,25 +132,6 @@ export default function Builder({ initialRule, editing, onCancelEdit }: { initia
             ))}
           </div>
         )}
-
-        <Section title="Étapes">
-          <label className="field">
-            <span>Dérouler la playlist en plusieurs temps</span>
-            <select
-              value={staged ? (STAGE_PRESETS.find((p) => JSON.stringify(p.stages) === JSON.stringify(rule.stages))?.label ?? 'custom') : ''}
-              onChange={(e) => set({ stages: STAGE_PRESETS.find((p) => p.label === e.target.value)?.stages.map((s) => ({ ...s })) })}
-            >
-              <option value="">Non, d’un seul tenant</option>
-              {STAGE_PRESETS.map((p) => (
-                <option key={p.label} value={p.label}>
-                  {p.label}
-                </option>
-              ))}
-              {staged && <option value="custom">Personnalisé</option>}
-            </select>
-          </label>
-          {staged && <StageEditor stages={rule.stages!} onChange={(stages) => set({ stages: list(stages) })} />}
-        </Section>
 
         <Section title="Mise en forme">
           {staged && <p className="muted small">Avec des étapes, ce sont elles qui fixent la durée et l’ordre.</p>}
@@ -205,8 +186,8 @@ export default function Builder({ initialRule, editing, onCancelEdit }: { initia
           </details>
         </Section>
 
-        <Section title="Moods">
-          {coverageWarning && <p className="warn small">Peu d’audio-features chargées : les moods sont estimés via les tags. Lance l’enrichissement pour de meilleurs résultats.</p>}
+        <Section title="Ambiances">
+          {coverageWarning && <p className="muted small">Sillon n’a pas encore analysé assez de titres : les ambiances sont estimées d’après les artistes, et s’affineront toutes seules.</p>}
           <ChipSelect
             options={options.moods}
             selected={rule.moods}
@@ -214,7 +195,7 @@ export default function Builder({ initialRule, editing, onCancelEdit }: { initia
             searchable={false}
           />
           <details open={!!rule.moodsExclude?.length}>
-            <summary className="small">Exclure des moods {excludedCount(rule.moodsExclude)}</summary>
+            <summary className="small">Exclure des ambiances {excludedCount(rule.moodsExclude)}</summary>
             <ChipSelect options={options.moods} selected={rule.moodsExclude ?? []} onChange={(m) => set({ moodsExclude: list(m as Rule['moods']) })} searchable={false} />
           </details>
         </Section>
@@ -227,8 +208,27 @@ export default function Builder({ initialRule, editing, onCancelEdit }: { initia
           </details>
         </Section>
 
+        <Section title="Étapes" fold={staged}>
+          <label className="field">
+            <span>Dérouler la playlist en plusieurs temps</span>
+            <select
+              value={staged ? (STAGE_PRESETS.find((p) => JSON.stringify(p.stages) === JSON.stringify(rule.stages))?.label ?? 'custom') : ''}
+              onChange={(e) => set({ stages: STAGE_PRESETS.find((p) => p.label === e.target.value)?.stages.map((s) => ({ ...s })) })}
+            >
+              <option value="">Non, d’un seul tenant</option>
+              {STAGE_PRESETS.map((p) => (
+                <option key={p.label} value={p.label}>
+                  {p.label}
+                </option>
+              ))}
+              {staged && <option value="custom">Personnalisé</option>}
+            </select>
+          </label>
+          {staged && <StageEditor stages={rule.stages!} onChange={(stages) => set({ stages: list(stages) })} />}
+        </Section>
+
         {playlists.length > 0 && (
-          <Section title="Playlists">
+          <Section title="Playlists" fold={!!(rule.playlistsInclude?.length || rule.playlistsExclude?.length)}>
             <span className="muted small">Uniquement les titres de :</span>
             <ChipSelect options={playlists} selected={rule.playlistsInclude ?? []} onChange={(v) => set({ playlistsInclude: list(v) })} placeholder="Chercher une playlist…" maxSuggestions={5} />
             <details open={!!rule.playlistsExclude?.length}>
@@ -238,7 +238,7 @@ export default function Builder({ initialRule, editing, onCancelEdit }: { initia
           </Section>
         )}
 
-        <Section title="Époque & historique">
+        <Section title="Époque et provenance" fold={!!(rule.yearMin || rule.yearMax || addedValue(rule) || rule.excludeHeavyRotation || rule.sources.length)}>
           <RangeField
             label="Année de sortie"
             min={options.yearMin}
@@ -291,9 +291,9 @@ export default function Builder({ initialRule, editing, onCancelEdit }: { initia
           </div>
         </Section>
 
-        <Section title="Historique d’écoute">
+        <Section title="Tes écoutes" fold={!!(rule.minPlays || lastPlayedValue(rule) || rule.maxSkipRate !== undefined || rule.discoveredWithinDays)}>
           {!index.hasHistory ? (
-            <p className="muted small">Importe ton historique (Stats › Écoutes) pour filtrer selon ce que tu écoutes vraiment : titres les plus écoutés, pas écoutés depuis longtemps, souvent skippés…</p>
+            <p className="muted small">Importe ton historique (Stats › Écoutes) pour filtrer selon ce que tu écoutes vraiment : titres les plus écoutés, pas écoutés depuis longtemps, souvent passés…</p>
           ) : (
             <>
               <label className="field">
@@ -325,7 +325,7 @@ export default function Builder({ initialRule, editing, onCancelEdit }: { initia
               </label>
               <div className="row">
                 <label className="field">
-                  <span>Skippés au plus</span>
+                  <span>Passés au plus</span>
                   <select value={rule.maxSkipRate ?? ''} onChange={(e) => set({ maxSkipRate: e.target.value === '' ? undefined : Number(e.target.value) })}>
                     <option value="">peu importe</option>
                     <option value={0.1}>10 % du temps</option>
@@ -347,7 +347,7 @@ export default function Builder({ initialRule, editing, onCancelEdit }: { initia
           )}
         </Section>
 
-        <Section title="Son" collapsible>
+        <Section title="Son" fold={!!(rule.energy || rule.valence || rule.danceability || rule.acousticness || rule.instrumentalness || rule.tempo || rule.maxDurationMin || rule.explicit !== 'any')}>
           <RangeField label="Énergie" min={0} max={1} step={0.05} value={rule.energy} onChange={(energy) => set({ energy })} />
           <RangeField label="Positivité" min={0} max={1} step={0.05} value={rule.valence} onChange={(valence) => set({ valence })} hint="0 = triste/sombre, 100 = joyeux" />
           <RangeField label="Dansabilité" min={0} max={1} step={0.05} value={rule.danceability} onChange={(danceability) => set({ danceability })} />
@@ -448,12 +448,18 @@ function StageEditor({ stages, onChange }: { stages: Stage[]; onChange: (s: Stag
   );
 }
 
-function Section({ title, children, collapsible }: { title: string; children: React.ReactNode; collapsible?: boolean }) {
-  if (collapsible) {
+/** `fold` : section repliable, ouverte d'emblée si la recette s'en sert. Une fois ouverte ou fermée à la main, elle ne bouge plus. */
+function Section({ title, children, fold }: { title: string; children: React.ReactNode; fold?: boolean }) {
+  const [open, setOpen] = useState(!!fold);
+  useEffect(() => {
+    if (fold) setOpen(true);
+  }, [fold]);
+  if (fold !== undefined) {
     return (
-      <details className="rule-section" open>
+      <details className="rule-section" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
         <summary>
           <h4>{title}</h4>
+          {fold && !open && <span className="count">actif</span>}
         </summary>
         {children}
       </details>

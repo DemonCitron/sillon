@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
 import type { HistoryStore } from '../lib/history';
-import { rankedUris } from '../lib/historyStats';
+import { computeHistoryStats, rankedUris } from '../lib/historyStats';
 import { buildRecap, formatDuration, recapPeriods, type Recap } from '../lib/recap';
 import { trackUrl } from '../lib/spotify';
 import { useStore } from '../store';
 import { clip, download, imageFont, slug } from './share';
+import Story from './Story';
 import { AsyncButton, TrackRow } from './ui';
 
 const changeText = (r: Recap) => (r.change === undefined ? null : `${r.change >= 0 ? '+' : '−'}${Math.abs(Math.round(r.change * 100))} % par rapport à ${r.previousLabel}`);
@@ -79,9 +80,30 @@ export default function RecapView({ h }: { h: HistoryStore }) {
   const r = useMemo(() => (period ? buildRecap(h, period) : null), [h, period]);
   const uris = useMemo(() => (r ? rankedUris(h, r.ranking) : []), [h, r]);
   const imageOf = (key: string) => store.library?.tracks[key]?.album.image;
+  const [story, setStory] = useState(false);
+  const heatmap = useMemo(() => (story && period ? computeHistoryStats(h, period).heatmap : null), [story, h, period]);
+  const actions = r && (
+    <>
+      <AsyncButton onClick={async () => download(`sillon-retro-${slug(r.label)}.png`, await renderRecap(r, store.library?.user.name ?? ''))}>
+        Télécharger l’image
+      </AsyncButton>
+      {uris.length > 0 && (
+        <AsyncButton
+          onClick={async () => {
+            const name = `Ma rétro · ${r.label}`;
+            const { count, undo } = await store.createSimplePlaylist(name, `Mes titres les plus écoutés, ${r.label} — Sillon`, uris);
+            store.say(`Playlist « ${name} » créée (${count} titres).`, undo);
+          }}
+        >
+          Créer la playlist ({uris.length})
+        </AsyncButton>
+      )}
+    </>
+  );
 
   return (
     <>
+      {story && r && heatmap && <Story recap={r} heatmap={heatmap} change={changeText(r)} actions={actions} onClose={() => setStory(false)} />}
       <section className="panel recap">
         <header>
           <h3>Ta rétro</h3>
@@ -163,20 +185,10 @@ export default function RecapView({ h }: { h: HistoryStore }) {
               </div>
             </div>
             <div className="row wrap">
-              <AsyncButton className="primary small" onClick={async () => download(`sillon-retro-${slug(r.label)}.png`, await renderRecap(r, store.library?.user.name ?? ''))}>
-                Télécharger l’image
-              </AsyncButton>
-              {uris.length > 0 && (
-                <AsyncButton
-                  onClick={async () => {
-                    const name = `Ma rétro · ${r.label}`;
-                    const { count } = await store.createSimplePlaylist(name, `Mes titres les plus écoutés, ${r.label} — Sillon`, uris);
-                    store.say(`Playlist « ${name} » créée (${count} titres).`);
-                  }}
-                >
-                  Créer la playlist ({uris.length})
-                </AsyncButton>
-              )}
+              <button className="primary small" onClick={() => setStory(true)}>
+                Regarder en plein écran
+              </button>
+              {actions}
             </div>
             {r.estimated && <p className="muted small">Temps d’écoute estimé : sans l’export Spotify, on compte la durée entière de chaque titre joué.</p>}
           </>

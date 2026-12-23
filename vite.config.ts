@@ -1,12 +1,32 @@
 /// <reference types="node" />
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+
+/**
+ * Cite tous les écrans dans index.html, en préchargement discret. Le navigateur les prend quand il n'a rien d'autre à faire,
+ * et le service worker (qui ne garde en cache que les fichiers cités par la page) les conserve : ils s'ouvrent hors ligne.
+ */
+function prefetchScreens(): Plugin {
+  let base = '/';
+  return {
+    name: 'sillon-prefetch',
+    apply: 'build',
+    configResolved: (c) => void (base = c.base),
+    transformIndexHtml: {
+      order: 'post',
+      handler: (html, { bundle }) =>
+        Object.values(bundle ?? {})
+          .filter((f) => f.type === 'chunk' && !f.isEntry && !html.includes(f.fileName))
+          .map((f) => ({ tag: 'link', attrs: { rel: 'prefetch', as: 'script', crossorigin: true, href: base + f.fileName }, injectTo: 'head' as const })),
+    },
+  };
+}
 
 // Spotify n'accepte plus "localhost" comme redirect URI : on sert sur l'IP de loopback.
 // VITE_BASE=/sillon/ pour GitHub Pages (servi sous un sous-chemin).
 export default defineConfig({
   base: process.env.VITE_BASE || '/',
-  plugins: [react()],
+  plugins: [react(), prefetchScreens()],
   server: {
     host: '127.0.0.1',
     port: 5173,

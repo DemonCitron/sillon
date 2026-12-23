@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { login } from '../lib/auth';
 import { serverLogin } from '../lib/remote';
+import { ACCENTS, loadTheme, saveTheme, THEME_MODES, type Theme } from '../lib/theme';
 import { download } from './share';
 import { AsyncButton } from './ui';
 import { useStore } from '../store';
@@ -19,7 +20,7 @@ export default function SettingsPage() {
 
   const exportCsv = () => {
     if (!store.index) return;
-    const header = ['id', 'titre', 'artistes', 'album', 'année', 'liké le', 'familles', 'genres', 'moods', 'énergie', 'positivité', 'dansabilité', 'tempo'];
+    const header = ['id', 'titre', 'artistes', 'album', 'année', 'liké le', 'familles', 'genres', 'ambiances', 'énergie', 'positivité', 'dansabilité', 'tempo'];
     const rows = store.index.tracks.map((t) => [
       t.track.id,
       t.track.name,
@@ -40,12 +41,25 @@ export default function SettingsPage() {
 
   return (
     <div className="settings">
+      <AppearancePanel />
+
       <section className="panel">
-        <h3>Source des genres</h3>
+        <h3>Ta bibliothèque</h3>
         <p className="muted small">
-          Spotify ne fournit plus les genres aux apps en mode développeur. Sans clé, Sillon interroge MusicBrainz
-          (gratuit mais limité à ~1 artiste/seconde). Avec une clé Last.fm gratuite, c’est ~4× plus rapide et les tags
-          sont plus riches (y compris des indices d’ambiance).{' '}
+          {store.library
+            ? `Lue le ${new Date(store.library.syncedAt).toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' })}. Actualise-la après avoir changé des choses dans Spotify.`
+            : 'Pas encore chargée.'}
+        </p>
+        <button className="primary" onClick={store.sync} disabled={store.task?.kind === 'sync'}>
+          {store.task?.kind === 'sync' ? 'Lecture en cours…' : 'Actualiser la bibliothèque'}
+        </button>
+      </section>
+
+      <section className="panel">
+        <h3>Des genres plus précis (optionnel)</h3>
+        <p className="muted small">
+          Spotify ne donne plus les genres. Sillon les cherche dans MusicBrainz, un artiste par seconde. Avec une clé Last.fm gratuite, c’est
+          environ quatre fois plus rapide, et les genres sont plus variés.{' '}
           <a href="https://www.last.fm/api/account/create" target="_blank" rel="noreferrer">
             Créer une clé Last.fm
           </a>
@@ -56,7 +70,7 @@ export default function SettingsPage() {
             Enregistrer
           </button>
         </div>
-        <p className="muted small">Après ajout d’une clé, relance l’enrichissement : les artistes restés sans genre seront retentés.</p>
+        <p className="muted small">Dès qu’une clé est enregistrée, Sillon cherche à nouveau les artistes restés sans genre.</p>
         {store.server?.lastfm && !store.settings.lastfmKey && <p className="success small">Le serveur fournit déjà une clé Last.fm (LASTFM_API_KEY).</p>}
       </section>
 
@@ -84,7 +98,7 @@ export default function SettingsPage() {
         )}
         {!store.server && (
         <label className="field">
-          <span>Actualiser automatiquement les playlists vivantes à l’ouverture de l’app</span>
+          <span>Renouveler tout seul les playlists créées par Sillon, à l’ouverture</span>
           <select value={store.settings.autoRefreshDays} onChange={(e) => store.updateSettings({ autoRefreshDays: Number(e.target.value) })}>
             <option value={0}>Jamais (manuellement)</option>
             <option value={1}>Si elles ont plus d’un jour</option>
@@ -100,7 +114,7 @@ export default function SettingsPage() {
           <h3>Serveur</h3>
           <p className="muted small">
             Sillon {store.server.version} auto-hébergé sur {new URL(store.server.baseUrl).host} · fuseau {store.server.timezone}. Tes données
-            sont sur le serveur et synchronisées entre tous tes appareils ; les tâches planifiées sont dans ⚙ › Automatisations.
+            sont sur le serveur et synchronisées entre tous tes appareils ; les tâches planifiées sont dans l’onglet Automatisations, en haut de cette page.
           </p>
           <label className="check">
             <input type="checkbox" checked={!!store.settings.shareOnServer} onChange={(e) => store.updateSettings({ shareOnServer: e.target.checked })} />
@@ -113,7 +127,7 @@ export default function SettingsPage() {
       <section className="panel">
         <h3>Enregistrement continu des écoutes (optionnel)</h3>
         <p className="muted small">
-          L’API ne garde que tes 50 dernières écoutes. Un petit worker Cloudflare (gratuit) peut les relever toutes les 30 minutes
+          Spotify ne donne que tes 50 dernières écoutes. Un petit worker Cloudflare (gratuit) peut les relever toutes les 30 minutes
           pour que ton historique reste complet même quand Sillon est fermé. Mode d’emploi : dossier <code>worker/</code> du dépôt.
         </p>
         <label className="field">
@@ -183,7 +197,7 @@ export default function SettingsPage() {
             </>
           ) : (
             <button className="ghost" onClick={() => setConfirmReset(true)}>
-              Effacer le cache local…
+              Effacer les données de ce navigateur…
             </button>
           )}
           <button className="ghost" onClick={store.logout}>
@@ -212,15 +226,42 @@ export default function SettingsPage() {
       <section className="panel">
         <h3>À propos des données</h3>
         <ul className="small muted about">
-          <li>Spotify (mode dev) : titres likés, playlists possédées/collaboratives, tops 3 périodes, 50 dernières écoutes, artistes suivis.</li>
-          <li>Audio-features (énergie, tempo, tonalité…) : ReccoBeats, service tiers gratuit, qui ne connaît pas tous les titres.</li>
+          <li>Spotify : titres likés, playlists possédées/collaboratives, tops 3 périodes, 50 dernières écoutes, artistes suivis.</li>
+          <li>Son des titres (énergie, tempo, tonalité…) : ReccoBeats, un service gratuit, qui ne connaît pas tous les titres.</li>
           <li>Genres : tags Last.fm ou MusicBrainz, regroupés en familles.</li>
           <li>Les playlists créées par d’autres se lisent à la demande (Découvrir › Playlists des autres), sauf celles de Spotify. Elles ne comptent pas dans tes stats.</li>
           <li>Recommandations : artistes similaires et extraits 30 s via l’API publique de Deezer, puis recherche du titre sur Spotify.</li>
-          <li>Historique : tes exports Spotify (restent dans le navigateur), les 50 dernières écoutes à chaque synchro et le worker optionnel.</li>
+          <li>Historique : tes exports Spotify (restent dans le navigateur), les 50 dernières écoutes à chaque actualisation, et le worker optionnel.</li>
         </ul>
       </section>
     </div>
+  );
+}
+
+/** Thème et couleur : propres à cet appareil. */
+function AppearancePanel() {
+  const [theme, setTheme] = useState(loadTheme);
+  const change = (patch: Partial<Theme>) => {
+    const next = { ...theme, ...patch };
+    saveTheme(next);
+    setTheme(next);
+  };
+  return (
+    <section className="panel">
+      <h3>Apparence</h3>
+      <div className="segmented" role="group" aria-label="Thème">
+        {THEME_MODES.map((m) => (
+          <button key={m.id} aria-pressed={theme.mode === m.id} className={theme.mode === m.id ? 'on' : ''} onClick={() => change({ mode: m.id })}>
+            {m.label}
+          </button>
+        ))}
+      </div>
+      <div className="swatches" role="group" aria-label="Couleur">
+        {ACCENTS.map((a) => (
+          <button key={a.id} data-accent={a.id} aria-pressed={theme.accent === a.id} aria-label={a.label} title={a.label} className={theme.accent === a.id ? 'swatch on' : 'swatch'} onClick={() => change({ accent: a.id })} />
+        ))}
+      </div>
+    </section>
   );
 }
 
