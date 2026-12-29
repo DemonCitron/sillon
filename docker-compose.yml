@@ -2,7 +2,7 @@
 # Spotify exige une Redirect URI en HTTPS (ou 127.0.0.1) : voir le README, section « Auto-hébergement ».
 services:
   sillon:
-    image: ghcr.io/vatax3/sillon:latest
+    image: ghcr.io/demoncitron/sillon:latest
     # Pour construire l'image toi-même depuis les sources : décommente la ligne suivante.
     # build: .
     container_name: sillon
