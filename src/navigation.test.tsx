@@ -121,10 +121,10 @@ it('le thème et la couleur sont gardés sur l’appareil, et un réglage abîm�
   await demo();
   await goTo('#/reglages');
   await click('Sombre');
-  await click('Vert');
+  await click('Sauge');
   expect(document.documentElement.dataset).toMatchObject({ theme: 'dark', accent: 'green' });
   expect(loadTheme()).toEqual({ mode: 'dark', accent: 'green' });
   localStorage.setItem('sillon.theme', '{cassé');
   applyTheme(loadTheme());
-  expect(document.documentElement.dataset).toMatchObject({ theme: 'auto', accent: 'violet' });
+  expect(document.documentElement.dataset).toMatchObject({ theme: 'auto', accent: 'bordeaux' });
 });

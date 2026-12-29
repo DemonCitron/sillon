@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Sceau Démon Citron">
+  <defs>
+    <mask id="m-oni">
+      <rect width="128" height="128" fill="white"/>
+      <path d="M39 49 C49 44, 56 43, 64 43 C72 43, 79 44, 89 49" fill="none" stroke="black" stroke-width="4" stroke-linecap="round"/>
+      <path d="M36 67 C43 62, 52 64, 58 70 C51 73, 42 72, 36 67 Z" fill="black"/>
+      <path d="M92 67 C85 62, 76 64, 70 70 C77 73, 86 72, 92 67 Z" fill="black"/>
+      <path d="M39 83 C51 80, 77 80, 89 83 C86 96, 75 101, 64 101 C53 101, 42 96, 39 83 Z" fill="black"/>
+      <path d="M45 82 L50 93 L55 82 Z" fill="white"/>
+      <path d="M73 82 L78 93 L83 82 Z" fill="white"/>
+      <path d="M58 100 L64 90 L70 100 Z" fill="white"/>
+    </mask>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="18" ry="18" fill="none" stroke="#741D2D" stroke-width="7.5"/>
+  <g fill="#741D2D" mask="url(#m-oni)">
+    <path d="M64 44 C64 33, 65 25, 69 18" fill="none" stroke="#741D2D" stroke-width="5.5" stroke-linecap="round"/>
+    <path d="M65 36 C65 23, 77 16, 91 20 C87 33, 77 39, 65 36 Z"/>
+    <path d="M46 48 C34 44, 25 34, 26 21 C32 29, 41 34, 53 40 Z"/>
+    <path d="M82 48 C94 44, 103 34, 102 21 C96 29, 87 34, 75 40 Z"/>
+    <path d="M19 76 C23 70, 27 66, 30 62 C37 49, 50 43, 64 43 C78 43, 91 49, 98 62 C101 66, 105 70, 109 76 C105 82, 101 86, 98 90 C91 103, 78 109, 64 109 C50 109, 37 103, 30 90 C27 86, 23 82, 19 76 Z"/>
+  </g>
+</svg>

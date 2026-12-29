@@ -59,6 +59,12 @@ export default function Welcome({ error, server, invite, onDemo }: Props) {
         </p>
 
         {!server && <OwnApp open={ownApp} onToggle={setOwnApp} />}
+        <div className="welcome-footer">
+          <a className="dc-portal-link" href="https://demoncitron.com" target="_blank" rel="noopener noreferrer" title="Retour vers demoncitron.com">
+            <span className="dc-seal-mark" aria-hidden="true" />
+            <span>Démon Citron</span>
+          </a>
+        </div>
       </div>
     </div>
   );

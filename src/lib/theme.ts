@@ -1,6 +1,6 @@
 // Apparence : clair, sombre ou comme l'appareil, et couleur d'accent. Propre à chaque appareil, donc jamais synchronisé.
 export type ThemeMode = 'auto' | 'light' | 'dark';
-export type Accent = 'violet' | 'blue' | 'green' | 'orange' | 'pink';
+export type Accent = 'bordeaux' | 'violet' | 'blue' | 'green' | 'orange' | 'pink';
 
 export const THEME_MODES: { id: ThemeMode; label: string }[] = [
   { id: 'auto', label: 'Comme l’appareil' },
@@ -8,11 +8,12 @@ export const THEME_MODES: { id: ThemeMode; label: string }[] = [
   { id: 'dark', label: 'Sombre' },
 ];
 export const ACCENTS: { id: Accent; label: string }[] = [
-  { id: 'violet', label: 'Violet' },
-  { id: 'blue', label: 'Bleu' },
-  { id: 'green', label: 'Vert' },
-  { id: 'orange', label: 'Orange' },
-  { id: 'pink', label: 'Rose' },
+  { id: 'bordeaux', label: 'Bordeaux' },
+  { id: 'orange', label: 'Ocre' },
+  { id: 'green', label: 'Sauge' },
+  { id: 'blue', label: 'Indigo' },
+  { id: 'violet', label: 'Prune' },
+  { id: 'pink', label: 'Terra' },
 ];
 
 export interface Theme {
@@ -30,7 +31,7 @@ export function loadTheme(): Theme {
   }
   return {
     mode: THEME_MODES.find((m) => m.id === t.mode)?.id ?? 'auto',
-    accent: ACCENTS.find((a) => a.id === t.accent)?.id ?? 'violet',
+    accent: ACCENTS.find((a) => a.id === t.accent)?.id ?? 'bordeaux',
   };
 }
 
@@ -41,7 +42,7 @@ export function applyTheme(t: Theme) {
   root.dataset.accent = t.accent;
   document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((m) => {
     m.dataset.auto ??= m.content;
-    m.content = t.mode === 'auto' ? m.dataset.auto : t.mode === 'dark' ? '#131218' : '#f4f3f8';
+    m.content = t.mode === 'auto' ? m.dataset.auto : t.mode === 'dark' ? '#121011' : '#F7F5F1';
   });
 }
 

@@ -377,10 +377,15 @@ function Shell() {
           <span className="logo" aria-hidden />
           <span className="brand-name">Sillon</span>
         </a>
-        <nav className="nav" aria-label="Menu principal">
+        <nav
+          className="nav"
+          aria-label="Menu principal"
+          style={{ ['--nav-index' as string]: Math.max(0, NAV.filter((t) => t.icon).findIndex((t) => t.id === route.tab)) }}
+        >
+          {NAV.some((t) => t.icon && t.id === route.tab) && <span className="nav-marker" aria-hidden />}
           {NAV.filter((t) => t.icon).map((t) => (
             <button key={t.id} aria-current={route.tab === t.id ? 'page' : undefined} className={route.tab === t.id ? 'nav-item on' : 'nav-item'} onClick={() => go(pathOf(t))}>
-              <Icon name={t.icon!} size={22} />
+              <Icon name={t.icon!} size={20} />
               <span>{t.label}</span>
             </button>
           ))}
@@ -392,6 +397,10 @@ function Shell() {
           <button className={route.tab === 'settings' ? 'avatar on' : 'avatar'} onClick={() => go('/reglages')} aria-label="Réglages" title="Réglages" aria-current={route.tab === 'settings' ? 'page' : undefined}>
             {user?.image ? <img src={user.image} alt="" /> : <Icon name="user" />}
           </button>
+          <a className="dc-portal-link" href="https://demoncitron.com" target="_blank" rel="noopener noreferrer" title="Retour vers demoncitron.com" aria-label="Retour vers Démon Citron">
+            <span className="dc-seal-mark" aria-hidden="true" />
+            <span>Démon Citron</span>
+          </a>
         </span>
       </header>
 
